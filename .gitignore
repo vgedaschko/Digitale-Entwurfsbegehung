@@ -1,0 +1,21 @@
+# Unreal: Inhalte (Megascans-Lizenz, Groesse) und Build-Artefakte nicht ins oeffentliche Repo
+Entwurfsbegehung/Content/
+Entwurfsbegehung/Binaries/
+Entwurfsbegehung/Intermediate/
+Entwurfsbegehung/Saved/
+Entwurfsbegehung/DerivedDataCache/
+Entwurfsbegehung/Platforms/
+*.sln
+.vs/
+# Streaming-Laufzeit (Epic-Infrastruktur, Protokolle)
+Streaming/Laufzeit/
+# Geodaten (gross; Quelle LGLN/OSM, reproduzierbar ueber die Skripte)
+Geodaten/Rohdaten/
+Geodaten/Aufbereitet/
+Geodaten/Blender/
+*.blend1
+# Entwuerfe und Zugangsdaten gehoeren nicht in dieses oeffentliche Repo
+Entwurf/
+*.ifc
+*.rvt
+.env
