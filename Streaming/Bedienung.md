@@ -14,7 +14,8 @@ Optionen (an `Begehung-starten.cmd` anhängen):
 | Option | Wirkung |
 | --- | --- |
 | `-Heimnetz` | Andere Geräte im selben Netz (Laptop, Tablet) können zusehen. Windows fragt beim ersten Mal nach einer Firewall-Freigabe für Node.js. |
-| `-Karte /Game/...` | Andere Karte starten. Bis die Hameln-Karte steht, läuft die Scheeßel-Gartenkarte als Test. |
+| `-Karte /Game/...` | Andere Karte starten. Standard ist die Hameln-Karte (Reherweg); die Scheeßel-Gartenkarte startet mit `-Karte /Game/Scheessel_Garten/Gartenrundgang`. |
+| `-FSR` | AMD FSR 4 statt Unreals TSR als Kantenglättung (volle Auflösung). |
 | `-Streamprofil 20Mbit` | Höhere Bildqualität, braucht mehr Bandbreite. Standard ist 15 Mbit/s je Browser. |
 | `-AdaptiverPuffer` | Für unruhige Verbindungen: Der Browser puffert etwas länger, dafür weniger Ruckler. |
 | `-OhneBrowser` | Startet ohne den Browser zu öffnen. |

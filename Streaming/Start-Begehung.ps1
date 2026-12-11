@@ -1,6 +1,6 @@
 ﻿param(
     [string]$Projekt = (Join-Path $PSScriptRoot '..\Entwurfsbegehung\Entwurfsbegehung.uproject'),
-    [string]$Karte = '/Game/Scheessel_Garten/Gartenrundgang',
+    [string]$Karte = '/Game/Hameln/Begehung_Reherweg',
     [string]$Editor = (Join-Path $env:USERPROFILE 'Epic Games/UE_5.8/Engine/Binaries/Win64/UnrealEditor.exe'),
     [string]$Spiel,
     [int]$Breite = 1920,
