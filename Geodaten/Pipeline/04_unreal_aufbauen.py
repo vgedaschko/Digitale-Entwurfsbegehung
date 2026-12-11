@@ -252,6 +252,19 @@ def material_einfarbig(name, farbe, rauheit):
     return m
 
 
+def putz_satz(kennung='th0mecug'):
+    """Megascans 'Plaster Wall' aus Fab, falls im Projekt"""
+    reg = unreal.AssetRegistryHelpers.get_asset_registry()
+    s = {}
+    for a in reg.get_assets_by_path('/Game/Fab/Megascans/Surfaces', recursive=True):
+        n = str(a.asset_name)
+        if kennung in n and str(a.asset_class_path.asset_name) == 'Texture2D':
+            for k in ('B', 'N'):
+                if n.endswith('_' + k):
+                    s[k] = unreal.load_asset(str(a.package_name))
+    return s if len(s) == 2 else None
+
+
 def fassade_aufbauen(m, farbe, rauheit):
     """Neutraler Putz ohne erfundene Fenster: Grundfarbe, je Gebaeude leicht anders getoent
     (grobes Rauschen ueber Weltposition) und feine Putzkoernung. Ersetzt das flache Weiss."""
@@ -267,8 +280,54 @@ def fassade_aufbauen(m, farbe, rauheit):
     m2 = ausdruck(m, unreal.MaterialExpressionMultiply, -400, 200)
     mel.connect_material_expressions(m1, '', m2, 'A')
     mel.connect_material_expressions(fein, '', m2, 'B')
-    mel.connect_material_property(m2, '', unreal.MaterialProperty.MP_BASE_COLOR)
     r = ausdruck(m, unreal.MaterialExpressionScalarParameter, -400, 400, parameter_name='Rauheit', default_value=rauheit)
+    putz = putz_satz()
+    if putz:
+        # Megascans-Putz (Fab, frei) als Struktur: Wuerfelprojektion ueber Weltposition, 2-m-Kachel,
+        # Helligkeit des Scans moduliert die Grundfarbe, Normalen geben echte Putztiefe.
+        # Abtastung ueber normale TextureSample-Knoten (Raytracing verbietet Sample() im Custom-Knoten)
+        wp = ausdruck(m, unreal.MaterialExpressionWorldPosition, -1300, 700)
+        wn = ausdruck(m, unreal.MaterialExpressionVertexNormalWS, -1300, 800)
+        cuv = ausdruck(m, unreal.MaterialExpressionCustom, -1100, 700)
+        cuv.set_editor_property('code', 'float3 n = abs(Nw); float2 uv = (n.x > n.y ? P.yz : P.xz) / 200.0;\n'
+                                        'if (n.z > max(n.x, n.y)) uv = P.xy / 200.0;\nreturn uv;')
+        cuv.set_editor_property('output_type', unreal.CustomMaterialOutputType.CMOT_FLOAT2)
+        ins = []
+        for nm in ('P', 'Nw'):
+            ci = unreal.CustomInput()
+            ci.set_editor_property('input_name', nm)
+            ins.append(ci)
+        cuv.set_editor_property('inputs', ins)
+        mel.connect_material_expressions(wp, '', cuv, 'P')
+        mel.connect_material_expressions(wn, '', cuv, 'Nw')
+        tb = ausdruck(m, unreal.MaterialExpressionTextureSample, -800, 600, texture=putz['B'])
+        mel.connect_material_expressions(cuv, '', tb, 'UVs')
+        tn = ausdruck(m, unreal.MaterialExpressionTextureSample, -800, 850, texture=putz['N'],
+                      sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL)
+        mel.connect_material_expressions(cuv, '', tn, 'UVs')
+        cf = ausdruck(m, unreal.MaterialExpressionCustom, -400, 600)
+        cf.set_editor_property('code', 'float g = dot(B, float3(0.3, 0.59, 0.11));\n'
+                                       'return Farbe * lerp(1, g / 0.5, 0.45);')
+        cf.set_editor_property('output_type', unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+        ins = []
+        for nm in ('B', 'Farbe'):
+            ci = unreal.CustomInput()
+            ci.set_editor_property('input_name', nm)
+            ins.append(ci)
+        cf.set_editor_property('inputs', ins)
+        mel.connect_material_expressions(tb, 'RGB', cf, 'B')
+        mel.connect_material_expressions(m2, '', cf, 'Farbe')
+        mel.connect_material_property(cf, '', unreal.MaterialProperty.MP_BASE_COLOR)
+        cn = ausdruck(m, unreal.MaterialExpressionCustom, -400, 850)
+        cn.set_editor_property('code', 'return normalize(float3(N.xy * 0.8, N.z));')
+        cn.set_editor_property('output_type', unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+        ci = unreal.CustomInput()
+        ci.set_editor_property('input_name', 'N')
+        cn.set_editor_property('inputs', [ci])
+        mel.connect_material_expressions(tn, 'RGB', cn, 'N')
+        mel.connect_material_property(cn, '', unreal.MaterialProperty.MP_NORMAL)
+    else:
+        mel.connect_material_property(m2, '', unreal.MaterialProperty.MP_BASE_COLOR)
     mel.connect_material_property(r, '', unreal.MaterialProperty.MP_ROUGHNESS)
     mel.recompile_material(m)
     return m

@@ -133,6 +133,17 @@ def main():
         obj_import(d, c_gel)
     for d in ('fahrbahn.obj', 'bordstein.obj', 'gehweg.obj', 'wege.obj'):
         obj_import(d, c_str)
+    # Schritt 5: trassierter Reherweg und Ausstattung, je Datei ein Objekt
+    for d in ('strassenraum_reherweg.obj', 'leuchte.obj', 'schacht.obj'):
+        if os.path.exists(os.path.join(AUS, 'meshes', d)):
+            teile = obj_import(d, c_str)
+            bpy.ops.object.select_all(action='DESELECT')
+            for o in teile:
+                o.select_set(True)
+            bpy.context.view_layer.objects.active = teile[0]
+            bpy.ops.object.join()
+            teile[0].name = d[:-4]
+            teile[0].data.name = d[:-4]
 
     # Kanten und Randschuerzen mit ihrer Flaeche vereinen
     for name in [o.name for o in bpy.data.objects]:

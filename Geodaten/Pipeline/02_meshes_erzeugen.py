@@ -205,12 +205,20 @@ def main():
     gruen = bereinigen(lesen('gruenstreifen'))
     gebaeude = lesen('gebaeude')
 
+    # Trassierter Strassenraum aus Schritt 5: dort alte OSM-Flaechen und Gelaende aussparen
+    korr_pfad = os.path.join(MESH, "strassenraum_reherweg.json")
+    korridor = shapely.Polygon(json.load(open(korr_pfad))["korridor"]) if os.path.exists(korr_pfad) else shapely.Polygon()
+    fahrbahn = shapely.difference(fahrbahn, korridor)
+
     bord_ring = shapely.difference(shapely.buffer(fahrbahn, BORD_BREITE, join_style='mitre'), fahrbahn)
     gehweg_hoch = shapely.intersection(gehweg_alle, shapely.buffer(strasse, 0.3))
     bord = bereinigen(shapely.intersection(bord_ring, shapely.buffer(gehweg_hoch, 0.05)), min_flaeche=0.05)
     gehweg_hoch = bereinigen(shapely.difference(gehweg_hoch, shapely.buffer(bord, 0.01)))
     wege = bereinigen(shapely.difference(shapely.union(shapely.difference(gehweg_alle, strasse), hof),
                                          shapely.union_all([fahrbahn, gehweg_hoch, bord, gebaeude])))
+    bord = bereinigen(shapely.difference(bord, korridor), min_flaeche=0.05)
+    gehweg_hoch = bereinigen(shapely.difference(gehweg_hoch, korridor))
+    wege = bereinigen(shapely.difference(wege, korridor))
     for n, g in (('fahrbahn', fahrbahn), ('bordstein', bord), ('gehweg', gehweg_hoch), ('wege', wege), ('gruen', gruen)):
         log(f'  {n:10s} {g.area:9.0f} m2')
 
@@ -232,7 +240,8 @@ def main():
     X, Y = gitter(nx, ny, dgm_b.x0, dgm_b.y0, 1.0)
     V = np.column_stack([X.ravel(), Y.ravel(), a.ravel() - H0])
     UV = np.column_stack([(X.ravel() + 300) / 600, (Y.ravel() + 300) / 600])
-    bedeckt = shapely.buffer(shapely.union_all([fahrbahn, gehweg_hoch, bord]), -0.6)
+    bedeckt = shapely.union(shapely.buffer(shapely.union_all([fahrbahn, gehweg_hoch, bord]), -0.6),
+                            shapely.buffer(korridor, -0.6))
     mx, my = X[:-1, :-1] + 0.5, Y[:-1, :-1] - 0.5
     weg = shapely.contains_xy(bedeckt, mx.ravel(), my.ravel()).reshape(mx.shape) if not bedeckt.is_empty else np.zeros(mx.shape, bool)
     F = gitter_flaechen(nx, ny, ~weg)
