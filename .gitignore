@@ -19,3 +19,5 @@ Entwurf/
 *.ifc
 *.rvt
 .env
+# Vergleichsbilder aus Messungen (zeigen das Grundstueck)
+Vergleich/

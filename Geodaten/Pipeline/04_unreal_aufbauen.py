@@ -98,7 +98,11 @@ def neues_material(name):
     pfad = f'{MAT}/{name}'
     if eal.does_asset_exist(pfad):
         eal.delete_asset(pfad)
-    return at.create_asset(name, MAT, unreal.Material, unreal.MaterialFactoryNew())
+    m = at.create_asset(name, MAT, unreal.Material, unreal.MaterialFactoryNew())
+    # Nutzungsflags vorab setzen: im Spielmodus kann Unreal sie nicht nachtragen
+    for fl in ('used_with_nanite', 'used_with_static_lighting', 'used_with_instanced_static_meshes'):
+        eig(m, fl, True)
+    return m
 
 
 def ausdruck(m, klasse, x, y, **props):
@@ -109,8 +113,13 @@ def ausdruck(m, klasse, x, y, **props):
 
 
 def sampler_typ(tex):
-    if tex.get_editor_property('compression_settings') == unreal.TextureCompressionSettings.TC_NORMALMAP:
+    cs = tex.get_editor_property('compression_settings')
+    if cs == unreal.TextureCompressionSettings.TC_NORMALMAP:
         return unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL
+    if cs == unreal.TextureCompressionSettings.TC_MASKS:
+        return unreal.MaterialSamplerType.SAMPLERTYPE_MASKS
+    if cs == unreal.TextureCompressionSettings.TC_GRAYSCALE:
+        return unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_GRAYSCALE if not tex.get_editor_property('srgb') else unreal.MaterialSamplerType.SAMPLERTYPE_GRAYSCALE
     if not tex.get_editor_property('srgb'):
         return unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR
     return unreal.MaterialSamplerType.SAMPLERTYPE_COLOR
@@ -297,21 +306,72 @@ def materialien_zuweisen(netz, mats):
 
 
 # ----------------------------------------------------------------------------- Karte
+BAUM_ZIEL = '/Game/Hameln/Baeume'
+
+
+def baeume_statisch():
+    """Megaplants-Skelettbaeume in statische Nanite-Netze umwandeln (627 animierte Skelettnetze
+    sind fuer den Stream zu teuer). Wind entfaellt dafuer. Vorhandene Ergebnisse bleiben."""
+    reg = unreal.AssetRegistryHelpers.get_asset_registry()
+    au = unreal.GeometryScript_AssetUtils
+    for a in reg.get_assets_by_path('/Game/Megaplant_Library', recursive=True):
+        name = str(a.asset_name)
+        if str(a.asset_class_path.asset_name) != 'SkeletalMesh' or not name.startswith('Tree_'):
+            continue
+        ziel = f'{BAUM_ZIEL}/SM_{name}'
+        if eal.does_asset_exist(ziel):
+            continue
+        sk = unreal.load_asset(str(a.package_name))
+        dm = unreal.DynamicMesh()
+        opt = unreal.GeometryScriptCopyMeshFromAssetOptions()
+        lod = unreal.GeometryScriptMeshReadLOD()
+        dm, erg = au.copy_mesh_from_skeletal_mesh(sk, dm, opt, lod)
+        if erg != unreal.GeometryScriptOutcomePins.SUCCESS:
+            log('Umwandlung fehlgeschlagen:', name)
+            continue
+        no = unreal.GeometryScriptCreateNewStaticMeshAssetOptions()
+        no.enable_nanite = True
+        no.enable_collision = False
+        no.enable_recompute_normals = False
+        no.enable_recompute_tangents = False
+        sm, erg = unreal.GeometryScript_NewAssetUtils.create_new_static_mesh_asset_from_mesh(dm, ziel, no)
+        if erg != unreal.GeometryScriptOutcomePins.SUCCESS or sm is None:
+            log('Statisches Netz nicht angelegt:', name)
+            continue
+        mats = au.get_material_list_from_skeletal_mesh(sk)
+        mats = mats[0] if isinstance(mats, tuple) else mats
+        sm.set_editor_property('static_materials', [unreal.StaticMaterial(material_interface=m, material_slot_name=f'Slot{i}') for i, m in enumerate(mats)])
+        try:
+            ns = sm.get_editor_property('nanite_settings')
+            ns.set_editor_property('enabled', True)
+            try:
+                ns.set_editor_property('shape_preservation', unreal.NaniteShapePreservation.PRESERVE_AREA)
+            except Exception:
+                pass
+            sm.set_editor_property('nanite_settings', ns)
+        except Exception as e:
+            log('Nanite-Einstellung', name, e)
+        eal.save_asset(ziel, only_if_is_dirty=False)
+        log(f'Baum statisch: {name} ({dm.get_triangle_count()} Dreiecke)')
+
+
 def baumarten():
     """Megaplants-Baeume (Fab, frei, Nanite-Skelettnetze mit Wind): alle Varianten Tree_*_A..D
     Rueckgabe: Liste (Netz, Hoehe cm, Art, ist_skelett)"""
     reg = unreal.AssetRegistryHelpers.get_asset_registry()
     varianten = []
-    for a in reg.get_assets_by_path('/Game/Megaplant_Library', recursive=True):
+    statisch = os.environ.get('HAMELN_BAUMQUELLE') == 'statisch' and reg.get_assets_by_path(BAUM_ZIEL, recursive=True)
+    pfad = BAUM_ZIEL if statisch else '/Game/Megaplant_Library'
+    for a in reg.get_assets_by_path(pfad, recursive=True):
         klasse = str(a.asset_class_path.asset_name)
         name = str(a.asset_name)
-        if klasse not in ('SkeletalMesh', 'StaticMesh') or not name.startswith('Tree_'):
+        if klasse not in ('SkeletalMesh', 'StaticMesh') or not (name.startswith('Tree_') or name.startswith('SM_Tree_')):
             continue
         netz = unreal.load_asset(str(a.package_name))
         h = netz.get_bounds().box_extent.z * 2
         if h < 300:
             continue
-        art = str(a.package_name).split('/')[3]
+        art = name.replace('SM_', '').split('_0')[0] if pfad == BAUM_ZIEL else str(a.package_name).split('/')[3]
         varianten.append((netz, h, art, klasse == 'SkeletalMesh'))
         log(f'Baumvariante {art}/{name}: {h / 100:.1f} m')
     return varianten
@@ -420,7 +480,11 @@ def karte_bauen(netz):
         n = 0
         with open(os.path.join(AUF, 'baeume.csv'), encoding='utf-8') as fh:
             grenze = int(os.environ.get('HAMELN_BAEUME', '100000'))
-            for r in csv.DictReader(fh):
+            # naechste Baeume zum Grundstueck zuerst; Radius begrenzt die Last im Stream
+            radius = float(os.environ.get('HAMELN_BAUMRADIUS', '1e9'))
+            zeilen = sorted(csv.DictReader(fh), key=lambda r: math.hypot(float(r['x_m']) - 8, float(r['y_m']) + 20))
+            zeilen = [r for r in zeilen if math.hypot(float(r['x_m']) - 8, float(r['y_m']) + 20) <= radius]
+            for r in zeilen:
                 if n >= grenze:
                     break
                 h = float(r['hoehe_m']) * 100.0
@@ -437,6 +501,13 @@ def karte_bauen(netz):
                     a = setzen(unreal.SkeletalMeshActor, lage, rot, f'Baum_{n:03d}', 'Vegetation/Baeume')
                     a.skeletal_mesh_component.set_skeletal_mesh_asset(netz)
                     eig(a.skeletal_mesh_component, 'visible_in_ray_tracing', False)
+                    # Wind/Bewegung nur nahe am Grundstueck; sonst Geruest einfrieren
+                    if math.hypot(x - 8, y + 20) > float(os.environ.get('HAMELN_WINDRADIUS', '100')):
+                        c = a.skeletal_mesh_component
+                        c.set_component_tick_enabled(False)
+                        eig(c, 'no_skeleton_update', True)
+                        eig(c, 'pause_anims', True)
+                        a.set_actor_tick_enabled(False)
                 else:
                     a = setzen(unreal.StaticMeshActor, lage, rot, f'Baum_{n:03d}', 'Vegetation/Baeume')
                     a.static_mesh_component.set_static_mesh(netz)
@@ -466,6 +537,10 @@ def karte_aus_bestand():
 
 
 def main():
+    if os.environ.get('HAMELN_SCHRITT') == 'baeume':
+        baeume_statisch()
+        log('Fertig')
+        return
     if os.environ.get('HAMELN_SCHRITT') == 'karte':
         karte_aus_bestand()
         log('Fertig')
@@ -478,6 +553,7 @@ def main():
     mats = materialien()
     materialien_zuweisen(netz, mats)
     eal.save_directory(WURZEL, only_if_is_dirty=False, recursive=True)
+    baeume_statisch()
     karte_bauen(netz)
     eal.save_directory(WURZEL, only_if_is_dirty=True, recursive=True)
     log('Fertig')

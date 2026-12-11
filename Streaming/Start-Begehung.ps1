@@ -9,7 +9,11 @@
     [string]$Streamprofil = '15Mbit',
     [switch]$Heimnetz,
     [switch]$OhneBrowser,
-    [switch]$AdaptiverPuffer
+    [switch]$AdaptiverPuffer,
+    # zusaetzliche Konsolenbefehle beim Start, z. B. fuer Messungen: -Befehle 'CsvProfile frames=1800'
+    [string[]]$Befehle = @(),
+    # AMD FSR 4 als Kantenglaettung bei voller Aufloesung statt Unreals TSR (Plugin muss in der Engine installiert sein)
+    [switch]$FSR
 )
 # Startet die Entwurfsbegehung: Begehungsserver (Signalling + Steuerungsuebergabe) und Unreal als Streamer.
 $ErrorActionPreference = 'Stop'
@@ -95,6 +99,8 @@ try {
     $startCommands = @('PixelStreaming2.InputController Any','t.MaxFPS 60','PixelStreaming2.WebRTC.Fps 60',
         'r.MotionBlur.Amount 0','r.SceneColorFringeQuality 0','r.Tonemapper.GrainQuantization 0') + $diagnose
     if (-not $Spiel) { $startCommands = @('Editor.AsyncAssetCompilationFinishAll') + $startCommands }
+    if ($FSR) { $startCommands += @('r.FidelityFX.FSR.QualityMode 0','r.FidelityFX.FSR.Enabled 1') }
+    $startCommands += $Befehle
     $engineArgs = $gamePrefix + @(
         '-EnablePlugins=PixelStreaming2','-DisablePlugins=ModelContextProtocol',
         '-RenderOffscreen','-AudioMixer','-NoSplash','-Unattended','-ForceRes',"-ResX=$Breite","-ResY=$Hoehe",

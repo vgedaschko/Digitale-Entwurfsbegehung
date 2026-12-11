@@ -12,6 +12,11 @@
                 ],
     "Plugins":  [
                     {
+                        "Name":  "FSR",
+                        "Optional":  true,
+                        "Enabled":  true
+                    },
+                    {
                         "Name":  "ModelContextProtocol",
                         "Enabled":  true,
                         "TargetAllowList":  [

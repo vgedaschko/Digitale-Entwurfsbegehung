@@ -9,7 +9,7 @@ Ergebnis in Geodaten/Aufbereitet:
     gelaende_C.tif       DGM1 Zone C, 4 m (501 x 501)
     ortho_B.jpg          DOP20 vom 09.03.2025, Zone B, 0,2 m (3000 x 3000)
     ortho_C.jpg          DOP20, Zone C, 0,5 m (4000 x 4000)
-    boden_B.png          Flaechenmasken Zone B, 0,2 m: R Asphalt, G Pflaster, B Waldboden/Erde, A Kies
+    boden_B.png          Flaechenmasken Zone B, 0,2 m: R Asphalt, G Pflaster, B Waldboden/Erde (Kies folgt in Zone A)
     flaechen_B.gpkg      Fahrbahn, Gehweg, Hofflaechen, Gruen als Polygone (fuer Bordsteine in Blender)
     gebaeude_lod2.json   LoD2-Gebaeude Zone C mit Dach-, Wand- und Bodenflaechen in lokalen Koordinaten
     baeume.csv           Baumstandorte aus DOM1 - DGM1 mit Hoehe und Kronenradius (Zone B)
@@ -361,8 +361,10 @@ def masken(ebenen):
     arr[2][(arr[0] > 0) | (arr[1] > 0)] = 0
     # weiche Uebergaenge nur auf Erde/Wald, Strassenkanten bleiben scharf
     arr[2] = ndimage.gaussian_filter(arr[2].astype(np.float32), 3).clip(0, 255).astype(np.uint8)
-    out = gdal.GetDriverByName('MEM').Create('', n, n, 4, gdal.GDT_Byte)
-    for i in range(4):
+    # Nur RGB schreiben: Unreal fuellt bei PNG-Pixeln mit Alpha 0 die Farbe weiss auf
+    # (FillPNGZeroAlpha), ein leerer Kies-Kanal wuerde sonst alle Masken auf 1 setzen.
+    out = gdal.GetDriverByName('MEM').Create('', n, n, 3, gdal.GDT_Byte)
+    for i in range(3):
         out.GetRasterBand(i + 1).WriteArray(arr[i])
     gdal.GetDriverByName('PNG').CreateCopy(os.path.join(AUS, 'boden_B.png'), out)
     log(f'Bodenmaske {n} x {n} geschrieben')
