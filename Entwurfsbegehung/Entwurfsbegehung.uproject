@@ -12,6 +12,10 @@
                 ],
     "Plugins":  [
                     {
+                        "Name":  "AndroidFileServer",
+                        "Enabled":  false
+                    },
+                    {
                         "Name":  "FSR",
                         "Optional":  true,
                         "Enabled":  true
