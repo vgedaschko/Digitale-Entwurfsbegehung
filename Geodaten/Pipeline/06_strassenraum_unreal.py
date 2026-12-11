@@ -456,6 +456,8 @@ def ism_actor(eas, label, mesh, instanzen, ordner, schatten=True, cull=None):
     c = unreal.SubobjectDataBlueprintFunctionLibrary.get_object(unreal.SubobjectDataBlueprintFunctionLibrary.get_data(nh))
     c.set_static_mesh(mesh)
     c.set_editor_property('cast_shadow', schatten)
+    # Leistung: Wind nur in der Naehe (Bewegungsdaten), Schattencache nicht durch Wind ungueltig machen
+    sanft(c, 2500)
     if cull:
         c.set_editor_property('instance_end_cull_distance', cull)
     c.set_collision_enabled(unreal.CollisionEnabled.NO_COLLISION)
@@ -470,6 +472,17 @@ def mesh_aus_foliage(ft_pfad):
         return ft.get_editor_property('mesh')
     except Exception:
         return None
+
+
+def sanft(komp, wpo_cm):
+    """Windbewegung (World Position Offset) nur bis wpo_cm Entfernung; Schatten werden wie starre
+    Objekte zwischengespeichert, Wind macht den Schattencache nicht mehr jedes Bild ungueltig"""
+    for k, v in (('world_position_offset_disable_distance', wpo_cm),
+                 ('shadow_cache_invalidation_behavior', unreal.ShadowCacheInvalidationBehavior.RIGID)):
+        try:
+            komp.set_editor_property(k, v)
+        except Exception as e:
+            log('nicht gesetzt', k, e)
 
 
 def karte(netz):
@@ -561,6 +574,8 @@ def karte(netz):
             a = eas.spawn_actor_from_class(unreal.StaticMeshActor, U(x, y, z - 0.1), unreal.Rotator(0, 0, w))
             a.static_mesh_component.set_static_mesh(netz_b)
         a.set_actor_scale3d(unreal.Vector(sk, sk, sk))
+        if not skelett:
+            sanft(a.static_mesh_component, 4000)
         a.set_actor_label(f'Strassenbaum_{n:02d}')
         a.set_folder_path('Strassenraum/Baeume')
         n += 1
