@@ -81,7 +81,10 @@ def meshes_importieren():
         ns = sm.get_editor_property('nanite_settings')
         ns.set_editor_property('enabled', True)
         ns.set_editor_property('keep_percent_triangles', 1.0)
-        ns.set_editor_property('fallback_percent_triangles', 0.25 if 'gelaende' in f else 1.0)
+        # Die Kollision entsteht aus dem Fallback-Netz. Mit "Auto" vereinfacht Unreal es so stark,
+        # dass Gelaende und Strassen Loecher bekommen (Figur faellt durch). Darum feste Anteile.
+        ns.set_editor_property('fallback_target', unreal.NaniteFallbackTarget.PERCENT_TRIANGLES)
+        ns.set_editor_property('fallback_percent_triangles', 0.25 if f.startswith('gelaende_C') else 1.0)
         sm.set_editor_property('nanite_settings', ns)
         bs = sm.get_editor_property('body_setup')
         if bs:
@@ -249,6 +252,32 @@ def material_einfarbig(name, farbe, rauheit):
     return m
 
 
+def fassade_aufbauen(m, farbe, rauheit):
+    """Neutraler Putz ohne erfundene Fenster: Grundfarbe, je Gebaeude leicht anders getoent
+    (grobes Rauschen ueber Weltposition) und feine Putzkoernung. Ersetzt das flache Weiss."""
+    c = ausdruck(m, unreal.MaterialExpressionVectorParameter, -900, 0, parameter_name='Farbe',
+                 default_value=unreal.LinearColor(*farbe, 1))
+    grob = ausdruck(m, unreal.MaterialExpressionNoise, -900, 200, scale=0.0012, levels=2,
+                    output_min=0.82, output_max=1.08, quality=1)
+    fein = ausdruck(m, unreal.MaterialExpressionNoise, -900, 400, scale=0.6, levels=3,
+                    output_min=0.93, output_max=1.0, quality=1)
+    m1 = ausdruck(m, unreal.MaterialExpressionMultiply, -600, 100)
+    mel.connect_material_expressions(c, '', m1, 'A')
+    mel.connect_material_expressions(grob, '', m1, 'B')
+    m2 = ausdruck(m, unreal.MaterialExpressionMultiply, -400, 200)
+    mel.connect_material_expressions(m1, '', m2, 'A')
+    mel.connect_material_expressions(fein, '', m2, 'B')
+    mel.connect_material_property(m2, '', unreal.MaterialProperty.MP_BASE_COLOR)
+    r = ausdruck(m, unreal.MaterialExpressionScalarParameter, -400, 400, parameter_name='Rauheit', default_value=rauheit)
+    mel.connect_material_property(r, '', unreal.MaterialProperty.MP_ROUGHNESS)
+    mel.recompile_material(m)
+    return m
+
+
+def material_fassade(name, farbe, rauheit):
+    return fassade_aufbauen(neues_material(name), farbe, rauheit)
+
+
 def asphalt_satz():
     """Fab 'Asphalt Road' (Quixel, frei), falls vorhanden; sonst Wegestein dunkel getoent"""
     reg = unreal.AssetRegistryHelpers.get_asset_registry()
@@ -281,10 +310,10 @@ def materialien():
         'M_Betonpflaster': material_boden('M_Hameln_Wege', satz('uh3mdasn'), 2.0),
         'M_Gelaende_B': material_gelaende_b(maske),
         'M_Gelaende_C': material_luftbild('M_Hameln_Kulisse', ortho_c, 2000.0),
-        'M_Fassade': material_einfarbig('M_Hameln_Fassade', (0.62, 0.58, 0.52), 0.9),
+        'M_Fassade': material_fassade('M_Hameln_Fassade', (0.50, 0.46, 0.41), 0.9),
         'M_Dach': material_einfarbig('M_Hameln_Dach', (0.22, 0.07, 0.04), 0.7),
         'M_Gebaeudesockel': material_einfarbig('M_Hameln_Sockel', (0.25, 0.25, 0.25), 0.9),
-        'M_Bestand_Fassade': material_einfarbig('M_Hameln_Bestand_Fassade', (0.78, 0.76, 0.70), 0.85),
+        'M_Bestand_Fassade': material_fassade('M_Hameln_Bestand_Fassade', (0.58, 0.56, 0.52), 0.85),
         'M_Bestand_Dach': material_einfarbig('M_Hameln_Bestand_Dach', (0.06, 0.06, 0.07), 0.6),
     }
     return mats
@@ -464,11 +493,11 @@ def karte_bauen(netz):
             pass
 
     # Startpunkt: Gehweg Reherweg vor Hausnummer 22, Blick nach Osten auf das Grundstueck
-    setzen(unreal.PlayerStart, ort(-26.5, 14.0, 1.2), unreal.Rotator(0, 0, 0), 'Start_Reherweg', 'Begehung')
+    setzen(unreal.PlayerStart, ort(-26.5, 14.0, 1.2), unreal.Rotator(0, 0, -60), 'Start_Reherweg', 'Begehung')
     # Figur aus dem Gartenrundgang (Gehen, Rennen, Ducken, Knien, Liegen, Springen), uebernimmt Spieler 0
     figur = unreal.load_class(None, '/Game/Scheessel_Garten/Spielsteuerung/BP_Gartenfigur.BP_Gartenfigur_C')
     if figur:
-        f = setzen(figur, ort(-26.5, 14.0, 1.2), unreal.Rotator(0, 0, 0), 'Begehungsfigur', 'Begehung')
+        f = setzen(figur, ort(-26.5, 14.0, 1.2), unreal.Rotator(0, 0, -60), 'Begehungsfigur', 'Begehung')
         eig(f, 'auto_possess_player', unreal.AutoReceiveInput.PLAYER0)
     else:
         log('BP_Gartenfigur nicht gefunden')
