@@ -21,6 +21,9 @@ log, importieren, ausdruck, mel, eal = P4['log'], P4['importieren'], P4['ausdruc
 GEOM, MAT, EXPORT, AUF, KARTE = P4['GEOM'], P4['MAT'], P4['EXPORT'], P4['AUF'], P4['KARTE']
 SR = json.load(open(os.path.join(AUF, 'meshes', 'strassenraum_reherweg.json')))
 at = unreal.AssetToolsHelpers.get_asset_tools()
+# Zusatzschritte aus der Feature-Liste, einzeln zuschaltbar, damit jeder fuer sich gemessen werden kann:
+# SR_ZUSATZ=decals,randnebel,kollision
+ZUSATZ = set(filter(None, os.environ.get('SR_ZUSATZ', '').split(',')))
 
 
 def U(x, y, z):
@@ -55,6 +58,7 @@ def material(name):
     if eal.does_asset_exist(pfad):
         m = unreal.load_asset(pfad)
         mel.delete_all_material_expressions(m)
+        m.set_editor_property('use_material_attributes', False)
     else:
         m = at.create_asset(name, MAT, unreal.Material, unreal.MaterialFactoryNew())
     for fl in ('used_with_nanite', 'used_with_static_lighting', 'used_with_instanced_static_meshes'):
@@ -217,6 +221,46 @@ return c;
     verbinden(uv, r, 'UV')
     mel.connect_material_property(r, '', unreal.MaterialProperty.MP_ROUGHNESS)
     mel.connect_material_property(o, 'R', unreal.MaterialProperty.MP_AMBIENT_OCCLUSION)
+    hs = (fab_satz('tiggcjdo') or {}).get('H')
+    tiefe(m, t, hs, 1.2)  # Asphalt: ~1 cm Kornrelief
+    mel.recompile_material(m)
+    unreal.EditorAssetLibrary.save_loaded_asset(m, False)
+    return m
+
+
+def asphaltrand_mat():
+    """Ausgefranster Asphaltrand: liegt 4 mm ueber den ersten Rinnensteinen, Kante per Rauschmaske
+    unregelmaessig ausgebrochen (Maskenmaterial, Nanite-tauglich)"""
+    m = material('M_SR_AsphaltRand')
+    m.set_editor_property('blend_mode', unreal.BlendMode.BLEND_MASKED)
+    uv = ausdruck(m, unreal.MaterialExpressionTextureCoordinate, -1600, 0)
+    t = ausdruck(m, unreal.MaterialExpressionMultiply, -1400, 0)
+    verbinden(uv, t, 'A')
+    verbinden(konst(m, 1 / 3.0, -1600, 100), t, 'B')
+    s = DETAIL['asphalt']
+    b = ausdruck(m, unreal.MaterialExpressionTextureSample, -1100, 0, texture=s['B'])
+    n = ausdruck(m, unreal.MaterialExpressionTextureSample, -1100, 250, texture=s['N'],
+                 sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL)
+    o = ausdruck(m, unreal.MaterialExpressionTextureSample, -1100, 500, texture=s['ORM'],
+                 sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_MASKS)
+    for e in (b, n, o):
+        verbinden(t, e, 'UVs')
+    grob = ausdruck(m, unreal.MaterialExpressionNoise, -1100, 750, scale=0.012, levels=3, output_min=0, output_max=1, quality=1)
+    fein = ausdruck(m, unreal.MaterialExpressionNoise, -1100, 900, scale=0.12, levels=2, output_min=0, output_max=1, quality=1)
+    mk = custom(m, 'float g = abs(UV.y); float kante = 2.86 + 0.17 * G + 0.05 * (F - 0.5);\n'
+                   'return g < kante ? 1 : 0;', ['UV', 'G', 'F'], -700, 700, unreal.CustomMaterialOutputType.CMOT_FLOAT1)
+    verbinden(uv, mk, 'UV')
+    verbinden(grob, mk, 'G')
+    verbinden(fein, mk, 'F')
+    mel.connect_material_property(mk, '', unreal.MaterialProperty.MP_OPACITY_MASK)
+    c = custom(m, 'float g = abs(UV.y); return B.rgb * Ton * lerp(0.80, 0.95, saturate((3.0 - g) / 0.25));',
+               ['UV', 'B', 'Ton'], -700, 0, unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+    verbinden(uv, c, 'UV')
+    verbinden(b, c, 'B')
+    verbinden(konst(m, (0.70, 0.70, 0.72), -900, 100), c, 'Ton')
+    mel.connect_material_property(c, '', unreal.MaterialProperty.MP_BASE_COLOR)
+    mel.connect_material_property(n, 'RGB', unreal.MaterialProperty.MP_NORMAL)
+    mel.connect_material_property(o, 'G', unreal.MaterialProperty.MP_ROUGHNESS)
     mel.recompile_material(m)
     unreal.EditorAssetLibrary.save_loaded_asset(m, False)
     return m
@@ -298,6 +342,39 @@ return float4(c, vert);
     return m
 
 
+def tiefe(m, uvquelle, h_tex, hub_cm, mitte=1.0, kanal='R', masken=False):  # nur nach unten: Fugen sinken ein, nichts ragt durch Kanten
+    """Echte Tiefe: Nanite-Tessellation verschiebt die Oberflaeche nach der Megascans-Hoehenkarte
+    (Projekt: r.Nanite.AllowTessellation/Tessellation = 1; Mesh muss Nanite sein).
+    Python kennt den Displacement-Pin nicht direkt, daher laufen alle Kanaele ueber 'Make Material Attributes'."""
+    if h_tex is None:
+        return False
+    try:
+        hs = ausdruck(m, unreal.MaterialExpressionTextureSample, -1100, 1300, texture=h_tex,
+                      sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_MASKS if masken else unreal.MaterialSamplerType.SAMPLERTYPE_ALPHA)
+        verbinden(uvquelle, hs, 'UVs')
+        mma = ausdruck(m, unreal.MaterialExpressionMakeMaterialAttributes, -250, 300)
+        MP = unreal.MaterialProperty
+        for prop, pin in ((MP.MP_BASE_COLOR, 'BaseColor'), (MP.MP_NORMAL, 'Normal'), (MP.MP_ROUGHNESS, 'Roughness'),
+                          (MP.MP_AMBIENT_OCCLUSION, 'AmbientOcclusion'), (MP.MP_OPACITY_MASK, 'OpacityMask'),
+                          (MP.MP_METALLIC, 'Metallic')):
+            q = mel.get_material_property_input_node(m, prop)
+            if q:
+                aus = mel.get_material_property_input_node_output_name(m, prop)
+                verbinden(q, mma, pin, aus)
+        verbinden(hs, mma, 'Displacement', kanal)
+        m.set_editor_property('use_material_attributes', True)
+        m.set_editor_property('enable_tessellation', True)
+        ds = m.get_editor_property('displacement_scaling')
+        ds.set_editor_property('magnitude', hub_cm)
+        ds.set_editor_property('center', mitte)
+        m.set_editor_property('displacement_scaling', ds)
+        mel.connect_material_property(mma, '', MP.MP_MATERIAL_ATTRIBUTES)
+        return True
+    except Exception as e:
+        log('Tessellation nicht gesetzt', m.get_name(), e)
+        return False
+
+
 def fab_satz(kennung):
     """Megascans-Flaeche aus /Game/Fab (B, N, ORM), per Kennung gesucht"""
     reg = unreal.AssetRegistryHelpers.get_asset_registry()
@@ -320,7 +397,7 @@ return float2(uv.x * cos(Dreh) - uv.y * sin(Dreh), uv.x * sin(Dreh) + uv.y * cos
 '''
 
 
-def fab_belag(name, kennung, kachel_m, ton=(1, 1, 1), dreh=0.0, laub=0.0, rauh_mul=1.0):
+def fab_belag(name, kennung, kachel_m, ton=(1, 1, 1), dreh=0.0, laub=0.0, rauh_mul=1.0, hub_cm=1.5):
     """Megascans-Belag in echter Groesse entlang der Achse (Mesh-UV in Metern), Makrovariation, optional Laub"""
     s = fab_satz(kennung)
     if s is None:
@@ -378,6 +455,10 @@ return lerp(c, LB.rgb, a);
     verbinden(konst(m, rauh_mul, -900, 650), r, 'RM')
     mel.connect_material_property(r, '', unreal.MaterialProperty.MP_ROUGHNESS)
     mel.connect_material_property(o, 'R', unreal.MaterialProperty.MP_AMBIENT_OCCLUSION)
+    if s.get('H'):
+        tiefe(m, t, s['H'], hub_cm)  # Fugen und Steinkanten als echte Vertiefung
+    else:  # Satz ohne Hoehenkarte (Betonplatten): Umgebungsverdeckung als Naeherung, Fugen sind dort dunkel
+        tiefe(m, t, s['ORM'], hub_cm * 0.6, kanal='R', masken=True)
     mel.recompile_material(m)
     unreal.EditorAssetLibrary.save_loaded_asset(m, False)
     return m
@@ -391,10 +472,11 @@ def materialien():
     DETAIL['asphalt'] = asph
     DETAIL['laub'] = fab_satz('vetladiaw')
     gehweg = fab_belag('M_SR_Gehweg', 'vl0fceco', 2.0, ton=(0.58, 0.57, 0.55), laub=0.0)
-    rinne = fab_belag('M_SR_Rinne', 'thsnbf3k', 1.0, ton=(0.55, 0.54, 0.52), laub=0.0)
+    rinne = fab_belag('M_SR_Rinne', 'thsnbf3k', 1.0, ton=(0.55, 0.54, 0.52), laub=0.0, hub_cm=2.5)
     park = fab_belag('M_SR_Parkstreifen', 'vl0fceco', 2.0, ton=(0.48, 0.47, 0.46), dreh=90, laub=0.0)
     mats = {
         'M_SR_Asphalt': asphalt_mat(),
+        'M_SR_AsphaltRand': asphaltrand_mat(),
         # Gehweg: Megascans-Betonplatten (Fotos: graue Platten ~30 x 20), Laub am Rand
         'M_SR_Gehweg': gehweg or belag('M_SR_Gehweg', (0.30, 0.20), 0.004, 0.5, (0.42, 0.41, 0.39), 0.07,
                                        (0.16, 0.15, 0.13), 0.78, korn=0.45, detail_m=0.5),
@@ -412,10 +494,14 @@ def materialien():
                             fase=0.004, korn=0.6, detail_m=0.5),
         'M_SR_Gruen': boden_mat('M_SR_Gruen', 0.75, (0.85, 0.88, 0.80)),
         'M_SR_Beet': boden_mat('M_SR_Beet', 0.15, (0.75, 0.72, 0.68)),
-        'M_SR_Hecke': einfach('M_SR_Hecke', (0.04, 0.07, 0.025), 0.9),
+        'M_SR_Hecke': einfach('M_SR_Hecke', (0.035, 0.055, 0.015), 0.95),
         'M_SR_Mast': einfach('M_SR_Mast', (0.30, 0.31, 0.32), 0.45, metall=0.7, zweiseitig=True),
         'M_SR_Leuchtglas': einfach('M_SR_Leuchtglas', (0.85, 0.85, 0.82), 0.2, zweiseitig=True),
         'M_SR_Schacht': schacht_mat(),
+        'M_SR_Sockel': einfach('M_SR_Sockel', (0.20, 0.19, 0.18), 0.9),
+        'M_SR_Tuer': einfach('M_SR_Tuer', (0.10, 0.075, 0.06), 0.5),
+        'M_SR_Rahmen': einfach('M_SR_Rahmen', (0.80, 0.80, 0.78), 0.45),
+        'M_SR_Glas': einfach('M_SR_Glas', (0.02, 0.025, 0.03), 0.04, metall=0.6),
     }
     return mats
 
@@ -441,7 +527,7 @@ def lokal_d(x, y):
     return (x - ax) * nx + (y - ay) * ny, best[1], math.sqrt(best[0])
 
 
-def ism_actor(eas, label, mesh, instanzen, ordner, schatten=True, cull=None):
+def ism_actor(eas, label, mesh, instanzen, ordner, schatten=True, cull=None, transforms=None, wind=True):
     a = eas.spawn_actor_from_class(unreal.Actor, unreal.Vector(0, 0, 0))
     a.set_actor_label(label)
     a.set_folder_path(ordner)
@@ -457,13 +543,33 @@ def ism_actor(eas, label, mesh, instanzen, ordner, schatten=True, cull=None):
     c.set_static_mesh(mesh)
     c.set_editor_property('cast_shadow', schatten)
     # Leistung: Wind nur in der Naehe (Bewegungsdaten), Schattencache nicht durch Wind ungueltig machen
-    sanft(c, 2500)
+    if wind:
+        sanft(c, 2500)
     if cull:
         c.set_editor_property('instance_end_cull_distance', cull)
     c.set_collision_enabled(unreal.CollisionEnabled.NO_COLLISION)
-    ts = [unreal.Transform(U(x, y, z), unreal.Rotator(0, 0, -yaw), unreal.Vector(s, s, s)) for x, y, z, yaw, s in instanzen]
+    ts = transforms or [unreal.Transform(U(x, y, z), unreal.Rotator(0, 0, -yaw), unreal.Vector(s, s, s)) for x, y, z, yaw, s in instanzen]
     c.add_instances(ts, False, True)
     return a
+
+
+def hainbuche_mi():
+    """Heckenlaub: Buchs-Laubmodell mit hellerem, gelbgruenem Hainbuchen-Ton (ein freies Hainbuchen-Modell
+    liess sich aus Fab nicht laden; Fotos 081111/081156 zeigen eine Hainbuchen-/Buchenhecke)"""
+    eltern = unreal.load_asset('/Game/Fab/Megascans/Plants/Boxwood_wfypfa3ha/High/wfypfa3ha_tier_1/Materials/MI_wfypfa3ha')
+    pfad = f'{MAT}/MI_SR_Hainbuche'
+    mi = unreal.load_asset(pfad) if eal.does_asset_exist(pfad) else \
+        at.create_asset('MI_SR_Hainbuche', MAT, unreal.MaterialInstanceConstant, unreal.MaterialInstanceConstantFactoryNew())
+    mel.set_material_instance_parent(mi, eltern)
+    mel.set_material_instance_static_switch_parameter_value(mi, 'Tint Base Color', True)
+    mel.set_material_instance_vector_parameter_value(mi, 'Base Color Tint', unreal.LinearColor(1.25, 1.35, 0.75, 1))
+    mel.set_material_instance_static_switch_parameter_value(mi, 'use Color Variations', True)
+    mel.set_material_instance_vector_parameter_value(mi, 'Color Var Color 01', unreal.LinearColor(0.20, 0.30, 0.08, 1))
+    mel.set_material_instance_vector_parameter_value(mi, 'Color Var Color 02', unreal.LinearColor(0.15, 0.22, 0.06, 1))
+    mel.set_material_instance_scalar_parameter_value(mi, 'Local Random Color Variation', 0.35)
+    mel.update_material_instance(mi)
+    unreal.EditorAssetLibrary.save_loaded_asset(mi, False)
+    return mi
 
 
 def mesh_aus_foliage(ft_pfad):
@@ -485,7 +591,278 @@ def sanft(komp, wpo_cm):
             log('nicht gesetzt', k, e)
 
 
-def karte(netz):
+def fassaden_details(eas, mats):
+    """Fenster, Haustueren und Sockel auf die LoD2-Baukoerper entlang des Abschnitts.
+    Fenster aus einfachen Bauteilen (Rahmen, Kreuz, Glas, Fensterbank); ihre Lage ist schematisch
+    (Geschossraster 2,8 m, Achsabstand ~3 m), nicht vermessen."""
+    import json as _j
+    H0 = _j.load(open(os.path.join(AUF, 'ursprung.json')))['H0']
+    geb = _j.load(open(os.path.join(AUF, 'gebaeude_lod2.json'), encoding='utf-8'))
+    A = SR['achse']
+    wuerfel = unreal.load_asset('/Engine/BasicShapes/Cube')
+
+    def nah(x, y):
+        return min((x - a[0]) ** 2 + (y - a[1]) ** 2 for a in A) < 75 ** 2
+
+    alle = {z: {'glas': [], 'rahmen': [], 'bank': [], 'tuer': [], 'sockel': []} for z in (False, True)}
+    teile = alle[False]
+
+    def quader(art, p0, tx, ty, nx, ny, t, z, b, h, tiefe, vor):
+        x = p0[0] + tx * t + nx * vor
+        y = p0[1] + ty * t + ny * vor
+        aktuell[0][art].append(unreal.Transform(U(x, y, z), unreal.Rotator(0, 0, math.degrees(math.atan2(-ty, tx))),
+                                           unreal.Vector(b, tiefe, h)))
+
+    nfen = 0
+    aktuell = [teile]
+    for g in geb:
+        if g['zone'] != 'B':
+            continue
+        boden = [f for f in g['flaechen'] if f['art'] == 'boden']
+        if not boden:
+            continue
+        br = boden[0]['ringe'][0]
+        cx, cy = sum(p[0] for p in br) / len(br), sum(p[1] for p in br) / len(br)
+        if not nah(cx, cy):
+            continue
+        aktuell[0] = alle[bool(g['ziel'])]  # Bestandsbau: eigene Ebene, mit ausblendbar
+        waende = []
+        for f in g['flaechen']:
+            if f['art'] != 'wand':
+                continue
+            r = f['ringe'][0]
+            zs = sorted(set(round(p[2], 2) for p in r))
+            basis = zs[0]
+            oben = [z for z in zs if z > basis + 1.0]
+            if not oben:
+                continue
+            unten = [p for p in r if abs(p[2] - basis) < 0.05]
+            if len(unten) < 2:
+                continue
+            p0 = unten[0]
+            p1 = max(unten, key=lambda p: (p[0] - p0[0]) ** 2 + (p[1] - p0[1]) ** 2)
+            L = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+            if L < 1.5:
+                continue
+            tx, ty = (p1[0] - p0[0]) / L, (p1[1] - p0[1]) / L
+            nx, ny = ty, -tx
+            mx, my = (p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2
+            if (mx - cx) * nx + (my - cy) * ny < 0:
+                nx, ny = -nx, -ny
+            waende.append((p0, tx, ty, nx, ny, L, basis - H0, min(oben) - H0, mx, my))
+        if not waende:
+            continue
+
+        def zur_strasse(w):
+            a = min(A, key=lambda a: (a[0] - w[8]) ** 2 + (a[1] - w[9]) ** 2)
+            dx, dy = a[0] - w[8], a[1] - w[9]
+            return (dx * w[3] + dy * w[4]) / (math.hypot(dx, dy) or 1)
+        tuerwand = max(waende, key=lambda w: (w[5] > 4) * 10 + zur_strasse(w))
+        for w in waende:
+            p0, tx, ty, nx, ny, L, zb, zt, mx, my = w
+            q = lambda art, t, z, b, h, tf, vor: quader(art, p0, tx, ty, nx, ny, t, z, b, h, tf, vor)
+            q('sockel', L / 2, zb + 0.20, L + 0.06, 0.55, 0.06, 0.03)          # Sockel 45 cm, dunkler Putz
+            if L < 3.0:
+                continue
+            geschosse = max(1, int((zt - zb - 0.4) / 2.8))
+            n = max(1, int((L - 1.0) / 3.0))
+            for k in range(n):
+                t = (k + 0.5) * L / n
+                for e in range(geschosse):
+                    if w is tuerwand and e == 0 and k == n // 2:
+                        q('tuer', t, zb + 0.35 + 1.1, 1.1, 2.2, 0.06, 0.01)
+                        q('rahmen', t, zb + 0.35 + 2.24, 1.26, 0.08, 0.08, 0.04)
+                        q('rahmen', t - 0.6, zb + 0.35 + 1.1, 0.08, 2.28, 0.08, 0.04)
+                        q('rahmen', t + 0.6, zb + 0.35 + 1.1, 0.08, 2.28, 0.08, 0.04)
+                        q('bank', t, zb + 0.30, 1.6, 0.12, 0.9, 0.45)          # Eingangsstufe
+                        continue
+                    zu = zb + 0.6 + e * 2.8 + 0.9          # Unterkante Fenster (Bruestung 90 cm)
+                    bw, hw = 1.25, 1.40
+                    zm = zu + hw / 2
+                    q('glas', t, zm, bw - 0.1, hw - 0.1, 0.01, 0.012)
+                    for dz in (-hw / 2 + 0.035, hw / 2 - 0.035):
+                        q('rahmen', t, zm + dz, bw, 0.07, 0.07, 0.035)
+                    for dt in (-bw / 2 + 0.035, 0.0, bw / 2 - 0.035):
+                        q('rahmen', t + dt, zm, 0.07 if dt else 0.06, hw, 0.07, 0.035)
+                    q('bank', t, zu - 0.02, bw + 0.12, 0.04, 0.16, 0.08)       # Fensterbank
+                    nfen += 1
+    farben = {'glas': 'M_SR_Glas', 'rahmen': 'M_SR_Rahmen', 'bank': 'M_SR_Beton', 'tuer': 'M_SR_Tuer', 'sockel': 'M_SR_Sockel'}
+    for ziel, satz in alle.items():
+        for art, ts in satz.items():
+            if not ts:
+                continue
+            a = ism_actor(eas, ('Bestand_' if ziel else 'Fassade_') + art.capitalize(), wuerfel, None,
+                          'Bestand' if ziel else 'Quartier/Fassaden',
+                          schatten=art in ('rahmen', 'bank', 'sockel'), cull=30000, transforms=ts, wind=False)
+            for c in a.get_components_by_class(unreal.HierarchicalInstancedStaticMeshComponent):
+                c.set_material(0, mats[farben[art]])
+    log('Fassaden: Fenster', nfen, 'Tueren', len(alle[False]['tuer']) + len(alle[True]['tuer']))
+
+
+def unsichtbar_mat():
+    m = material('M_SR_Unsichtbar')
+    m.set_editor_property('blend_mode', unreal.BlendMode.BLEND_MASKED)
+    mel.connect_material_property(konst(m, 0.0, -400, 0), '', unreal.MaterialProperty.MP_OPACITY_MASK)
+    mel.recompile_material(m)
+    unreal.EditorAssetLibrary.save_loaded_asset(m, False)
+    return m
+
+
+def autos_setzen(eas):
+    """Geparkte Autos in den Buchten der Ostseite (Fotos 081111, 093432); Fab 'Compact Hatchback' (CC BY, RCC Design).
+    Das Modell bringt eine Bodenplatte mit, deren Materialslot wird unsichtbar geschaltet."""
+    auto = unreal.load_asset('/Game/Fab/Compact_Hatchback/Unity2Skfb/StaticMeshes/Unity2Skfb')
+    if not auto or not SR.get('autos'):
+        log('Autos: Modell oder Positionen fehlen')
+        return
+    weg = unsichtbar_mat()
+    if 'kollision' in ZUSATZ:
+        komplex_kollision(auto)
+    for i, (x, y, z, w) in enumerate(SR['autos']):
+        a = eas.spawn_actor_from_class(unreal.StaticMeshActor, U(x, y, z), unreal.Rotator(0, 0, -w))
+        c = a.static_mesh_component
+        c.set_static_mesh(auto)
+        for k, s in enumerate(auto.get_editor_property('static_materials')):
+            if 'concrete' in str(s.get_editor_property('material_slot_name')).lower():
+                c.set_material(k, weg)
+        a.set_actor_label(f'Auto_{i:02d}')
+        a.set_folder_path('Strassenraum/Autos')
+    log('Autos', len(SR['autos']))
+
+
+def komplex_kollision(sm):
+    """Kollision aus dem Sichtnetz (Fab-Modelle ohne eigene Kollisionskoerper)"""
+    bs = sm.get_editor_property('body_setup')
+    if bs:
+        bs.set_editor_property('collision_trace_flag', unreal.CollisionTraceFlag.CTF_USE_COMPLEX_AS_SIMPLE)
+        unreal.EditorAssetLibrary.save_loaded_asset(sm, False)
+
+
+def sperre(eas, x, y, z, d, h, label, ordner):
+    """Unsichtbarer Zylinder als Kollision (Baumstamm), im Spiel verborgen"""
+    a = eas.spawn_actor_from_class(unreal.StaticMeshActor, U(x, y, z + h / 2), unreal.Rotator(0, 0, 0))
+    c = a.static_mesh_component
+    c.set_static_mesh(unreal.load_asset('/Engine/BasicShapes/Cylinder'))
+    a.set_actor_scale3d(unreal.Vector(d, d, h))
+    c.set_editor_property('cast_shadow', False)
+    c.set_editor_property('visible_in_ray_tracing', False)
+    c.set_editor_property('visible', False)
+    c.set_collision_profile_name('BlockAll')
+    a.set_actor_hidden_in_game(True)
+    a.set_actor_label(label)
+    a.set_folder_path(ordner)
+    return a
+
+
+def randnebel(eas):
+    """Local Fog Volumes hinter den Abschnittsenden: das Modell laeuft im Dunst aus statt hart abzubrechen"""
+    A = SR['achse']
+    for k, (i0, i1) in enumerate(((0, 6), (-1, -7))):
+        x0, y0 = A[i0][0], A[i0][1]
+        dx, dy = x0 - A[i1][0], y0 - A[i1][1]
+        l = math.hypot(dx, dy) or 1
+        x, y = x0 + dx / l * 45, y0 + dy / l * 45
+        try:
+            a = eas.spawn_actor_from_class(unreal.LocalFogVolume, U(x, y, A[i0][4] + 5), unreal.Rotator(0, 0, 0))
+            a.set_actor_scale3d(unreal.Vector(40, 40, 12))  # Einheitskugel mit 1 m Radius -> 80 m breit, 24 m hoch
+            c = a.get_component_by_class(unreal.LocalFogVolumeComponent)
+            for p, v in (('radial_fog_extinction', 0.6), ('height_fog_extinction', 0.4), ('height_fog_falloff', 400.0),
+                         ('fog_albedo', unreal.LinearColor(0.85, 0.88, 0.92, 1)), ('fog_phase_g', 0.2)):
+                try:
+                    c.set_editor_property(p, v)
+                except Exception as e:
+                    log('Randnebel Eigenschaft', p, e)
+            a.set_actor_label(f'Randnebel_{k}')
+            a.set_folder_path('Strassenraum/Nebel')
+        except Exception as e:
+            log('Randnebel nicht gesetzt', e)
+    log('Randnebel gesetzt')
+
+
+def decal_mat(name, kennung):
+    """Deferred-Decal-Material aus einem Megascans-Decal (gltf-Import: Texturen B[-O], N, ORM)"""
+    reg = unreal.AssetRegistryHelpers.get_asset_registry()
+    s = {}
+    for a in reg.get_assets_by_path('/Game/Fab', recursive=True):
+        n = str(a.asset_name)
+        if kennung.lower() in n.lower() and str(a.asset_class_path.asset_name) == 'Texture2D':
+            for k in ('B-O', 'B', 'N', 'ORM', 'O'):
+                if n.upper().endswith('_' + k) and k not in s:
+                    s[k] = unreal.load_asset(str(a.package_name))
+    farbe = s.get('B-O') or s.get('B')
+    if not farbe:
+        log('Decal-Texturen fehlen', kennung, list(s))
+        return None
+    m = material(name)
+    m.set_editor_property('material_domain', unreal.MaterialDomain.MD_DEFERRED_DECAL)
+    m.set_editor_property('blend_mode', unreal.BlendMode.BLEND_TRANSLUCENT)
+    b = ausdruck(m, unreal.MaterialExpressionTextureSample, -700, 0, texture=farbe)
+    mel.connect_material_property(b, 'RGB', unreal.MaterialProperty.MP_BASE_COLOR)
+    if 'B-O' in s:
+        mel.connect_material_property(b, 'A', unreal.MaterialProperty.MP_OPACITY)
+    elif 'O' in s:
+        o = ausdruck(m, unreal.MaterialExpressionTextureSample, -700, 600, texture=s['O'],
+                     sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_GRAYSCALE)
+        mel.connect_material_property(o, 'R', unreal.MaterialProperty.MP_OPACITY)
+    if 'N' in s:
+        n = ausdruck(m, unreal.MaterialExpressionTextureSample, -700, 250, texture=s['N'],
+                     sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL)
+        mel.connect_material_property(n, 'RGB', unreal.MaterialProperty.MP_NORMAL)
+    if 'ORM' in s:
+        r = ausdruck(m, unreal.MaterialExpressionTextureSample, -700, 450, texture=s['ORM'],
+                     sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_MASKS)
+        mel.connect_material_property(r, 'G', unreal.MaterialProperty.MP_ROUGHNESS)
+    mel.recompile_material(m)
+    unreal.EditorAssetLibrary.save_loaded_asset(m, False)
+    return m
+
+
+def decals_setzen(eas):
+    """Gebrauchsspuren als Decals: Laub in Rinne und an Baumscheiben, Risse im Asphalt,
+    Oelflecken in den Parkbuchten, Moos am Heckenfuss und an der Gehweghinterkante"""
+    import random
+    rnd = random.Random(7)
+    A = SR['achse']
+    laub = unreal.load_asset('/Game/Fab/Megascans/Decals/Fallen_Leaves_sksrbch/High/sksrbch_tier_1/Materials/MI_sksrbch')
+    def mi(pfad, name, kennung):  # Megascans-Decal-Instanz, sonst eigenes Decal-Material aus den Texturen
+        return unreal.load_asset(pfad) if eal.does_asset_exist(pfad) else decal_mat(name, kennung)
+    arten = {'laub': laub,
+             'riss': mi('/Game/Fab/Megascans/Decals/Asphalt_Crack_rmopu2p2/Medium/rmopu2p2_tier_2/Materials/MI_rmopu2p2', 'M_SR_Decal_Riss', 'rmopu2p2'),
+             'oel': mi('/Game/Fab/Megascans/Decals/Oil_Stain_sdfplbi/Medium/sdfplbi_tier_2/Materials/MI_sdfplbi', 'M_SR_Decal_Oel', 'sdfplbi'),
+             'moos': mi('/Game/Fab/Megascans/Decals/Moss_Patch_tjxpndh/Medium/tjxpndh_tier_2/Materials/MI_tjxpndh', 'M_SR_Decal_Moos', 'tjxpndh')}
+
+    def setze(art, i, d, groesse, dz=0.05):
+        m = arten.get(art)
+        if not m:
+            return 0
+        x, y, nx, ny, zc = A[max(0, min(len(A) - 1, i))]
+        a = eas.spawn_actor_from_class(unreal.DecalActor, U(x + d * nx, y + d * ny, zc + dz),
+                                       unreal.Rotator(rnd.uniform(0, 360), -90, 0))
+        a.set_decal_material(m)
+        dc = a.get_component_by_class(unreal.DecalComponent)
+        dc.set_editor_property('decal_size', unreal.Vector(40, groesse * 50, groesse * 50 * rnd.uniform(0.7, 1.0)))
+        a.set_actor_label(f'Decal_{art}_{i:03d}')
+        a.set_folder_path('Strassenraum/Decals')
+        return 1
+    n = 0
+    for i in range(0, len(A), 3):                      # Laub in beiden Rinnen, unregelmaessig
+        for d in (-3.0, 3.0):
+            if rnd.random() < 0.55:
+                n += setze('laub', i + rnd.randint(-1, 1), d + rnd.uniform(-0.15, 0.15), rnd.uniform(0.7, 1.4))
+    for i in range(4, len(A), 11):                     # Risse im Asphalt
+        if rnd.random() < 0.7:
+            n += setze('riss', i, rnd.uniform(-2.3, 2.3), rnd.uniform(1.0, 2.0), 0.08)
+    for x, y, z, w in SR['autos']:                     # Oelflecken unter und neben den Autos
+        i = min(range(len(A)), key=lambda k: (A[k][0] - x) ** 2 + (A[k][1] - y) ** 2)
+        for ds in (0, 9):
+            n += setze('oel', i + ds, 4.2 + rnd.uniform(-0.3, 0.3), rnd.uniform(0.6, 1.1), 0.10)
+    for i in range(0, len(A), 4):                      # Moos an Gehweghinterkante und Heckenfuss
+        if rnd.random() < 0.5:
+            n += setze('moos', i, rnd.choice((-6.95, 6.95)), rnd.uniform(0.4, 0.8), 0.15)
+    log('Decals', n, {k: bool(v) for k, v in arten.items()})
+
+
+def karte(netz, mats):
     les = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
     les.load_level(KARTE)
     eas = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
@@ -494,7 +871,8 @@ def karte(netz):
     weg, behalten = 0, []
     for a in eas.get_all_level_actors():
         f = str(a.get_folder_path())
-        if f.startswith('Strassenraum'):
+        if f.startswith('Strassenraum') or f.startswith('Quartier/Fassaden') or \
+                a.get_actor_label() in ('Bestand_Glas', 'Bestand_Rahmen', 'Bestand_Bank', 'Bestand_Tuer', 'Bestand_Sockel'):
             eas.destroy_actor(a)
             continue
         if a.get_actor_label().startswith('Baum_'):
@@ -539,11 +917,11 @@ def karte(netz):
                    unreal.AssetRegistryHelpers.get_asset_registry().get_assets_by_path('/Game/Fab/Megascans/3D', recursive=True)
                    if 'ujzfde2' in str(a.asset_name) and str(a.asset_class_path.asset_name) == 'StaticMesh'), None)
     if kasten:
-        sx, sy, sz, sw = SR['start']
-        nx, ny = math.cos(math.radians(sw - 90)), math.sin(math.radians(sw - 90))  # nach Osten (Hecke)
-        tx, ty = math.cos(math.radians(sw)), math.sin(math.radians(sw))
-        kx, ky = sx + nx * 0.6 + tx * 6.0, sy + ny * 0.6 + ty * 6.0
-        setzen(kasten, U(kx, ky, sz), -(sw + 90), 'Verteilerkasten', 'Strassenraum/Ausstattung')
+        kx, ky, kz, kw = SR['kasten']
+        if 'kollision' in ZUSATZ:
+            komplex_kollision(kasten)
+        ka = setzen(kasten, U(kx, ky, kz), -(kw + 180), 'Verteilerkasten', 'Strassenraum/Ausstattung')
+        ka.set_actor_scale3d(unreal.Vector(1, 1, 1.05))  # Oberkante knapp ueber der Hecke wie auf dem Foto
     log('Schacht Fab:', bool(fab_schacht), 'Kasten:', bool(kasten))
 
     # Strassenbaeume: wo kein Bestandsbaum steht; Megaplants statisch (Buche/Eiche), 11-14 m
@@ -565,7 +943,7 @@ def karte(netz):
         if any(math.hypot(x - bx, y - by) < 5.0 for bx, by in behalten):
             continue
         netz_b, mh, art, skelett = rnd.choice(varianten)
-        h = rnd.uniform(1500, 1900)
+        h = rnd.uniform(1250, 1450)  # x1,3 in der Hoehe -> 16-19 m
         sk = h / mh
         if skelett:
             a = eas.spawn_actor_from_class(unreal.SkeletalMeshActor, U(x, y, z - 0.1), unreal.Rotator(0, 0, w))
@@ -573,10 +951,12 @@ def karte(netz):
         else:
             a = eas.spawn_actor_from_class(unreal.StaticMeshActor, U(x, y, z - 0.1), unreal.Rotator(0, 0, w))
             a.static_mesh_component.set_static_mesh(netz_b)
-        a.set_actor_scale3d(unreal.Vector(sk, sk, sk))
+        a.set_actor_scale3d(unreal.Vector(sk, sk, sk * 1.3))  # Kronenansatz hoeher (Fotos: Aeste deutlich ueber Kopfhoehe)
         if not skelett:
             sanft(a.static_mesh_component, 4000)
         a.set_actor_label(f'Strassenbaum_{n:02d}')
+        if 'kollision' in ZUSATZ:
+            sperre(eas, x, y, z - 0.1, 0.45, 3.0, f'Stamm_Kollision_{n:02d}', 'Strassenraum/Baeume')
         a.set_folder_path('Strassenraum/Baeume')
         n += 1
     log('Strassenbaeume neu:', n)
@@ -591,8 +971,19 @@ def karte(netz):
         ism_actor(eas, f'Gras_{k}', hm, gras[k::len(halme)], 'Strassenraum/Gras', schatten=False, cull=6000)
     buchs = mesh_aus_foliage('/Game/Scheessel_Garten/Vegetation/FT_wfypfa3ha_VarA')
     if buchs:
-        ism_actor(eas, 'Hecke_Blaetter', buchs, SR['hecke'], 'Strassenraum/Hecke', schatten=True)
+        hl = ism_actor(eas, 'Hecke_Blaetter', buchs, [[x, y, z, w, s * 1.35] for x, y, z, w, s in SR['hecke']],
+                       'Strassenraum/Hecke', schatten=True)
+        hmi = hainbuche_mi()
+        for c in hl.get_components_by_class(unreal.HierarchicalInstancedStaticMeshComponent):
+            for k in range(c.get_num_materials()):
+                c.set_material(k, hmi)
     log('Halme', len(gras), 'Heckenblaetter', len(SR['hecke']), 'Buchs', buchs)
+    fassaden_details(eas, mats)
+    autos_setzen(eas)
+    if 'randnebel' in ZUSATZ:
+        randnebel(eas)
+    if 'decals' in ZUSATZ:
+        decals_setzen(eas)
 
     # Start: Gehweg Ost vor dem Grundstueck, Blick die Strasse entlang nach Norden
     x, y, z, w = SR['start']
@@ -629,7 +1020,7 @@ def main():
                 sm.set_material(i, unreal.load_asset(f'{MAT}/{ziel}'))
     for sm in netz.values():
         unreal.EditorAssetLibrary.save_loaded_asset(sm, False)
-    karte(netz)
+    karte(netz, mats)
     log('Strassenraum fertig')
 
 

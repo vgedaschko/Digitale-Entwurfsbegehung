@@ -54,7 +54,12 @@ Z_RAND = -0.0725                   # Asphaltkante
 Z_RINNE = -0.085                   # Tiefpunkt Rinne am Bord
 Z_BORD_W = Z_RINNE + 0.08          # Rundbord West, 8 cm Auftritt
 Z_PARK_AUSSEN = Z_RINNE + 0.05     # Parkstreifen 2,5 % ansteigend
-Z_BORD_O = Z_PARK_AUSSEN + 0.12    # Hochbord Ost, 12 cm Auftritt
+Z_BORD_O = Z_PARK_AUSSEN + 0.10    # Bord Ost (Foto 081156: niedriger Betonbord), 10 cm
+
+def rand_z(d):
+    a = abs(d)
+    z = asphalt(d) if a <= 2.90 else Z_RAND + (Z_RINNE - Z_RAND) * (a - 2.90) / 0.30
+    return z + 0.004
 
 # Baender: (name, material, d0, d1, Unterteilungen, z(d) relativ) ; z am Aussenrand des Uebergangs = DGM
 BAENDER = [
@@ -66,6 +71,9 @@ BAENDER = [
     ('gehweg_w', 'M_SR_Gehweg', -7.00, -5.43, 3, lambda d: Z_BORD_W + 0.03 + 0.02 * (-5.43 - d)),
     ('gehweg_o', 'M_SR_Gehweg', 5.35, 6.95, 3, lambda d: Z_BORD_O + 0.02 * (d - 5.35)),
     ('beet_o', 'M_SR_Beet', 7.03, 8.00, 2, lambda d: Z_BORD_O + 0.032 - 0.03 + 0 * d),
+    # ausgefranster Asphaltrand ueber den ersten Rinnensteinen (Maskenmaterial, Kante per Rauschen)
+    ('asphaltrand_w', 'M_SR_AsphaltRand', -3.08, -2.80, 3, lambda d: rand_z(d)),
+    ('asphaltrand_o', 'M_SR_AsphaltRand', 2.80, 3.08, 3, lambda d: rand_z(d)),
 ]
 UEBERGANG = [('rand_w', 'M_SR_Gruen', -8.40, -7.08, 3, -7.08), ('rand_o', 'M_SR_Gruen', 8.00, 9.20, 3, 8.00)]
 ZW_GEHWEG_W = Z_BORD_W + 0.03 + 0.02 * 1.57
@@ -75,7 +83,7 @@ ZW_GEHWEG_O = Z_BORD_O + 0.02 * 1.60
 BORDE = [
     ('bord_w', 'M_SR_Granit', [(-3.20, Z_RINNE), (-3.20, Z_BORD_W - 0.015), (-3.215, Z_BORD_W), (-3.35, Z_BORD_W + 0.002),
                                (-3.35, Z_BORD_W - 0.03)]),
-    ('bord_o', 'M_SR_Granit', [(3.20 + 2.0, Z_PARK_AUSSEN), (5.20, Z_BORD_O - 0.015), (5.215, Z_BORD_O),
+    ('bord_o', 'M_SR_Beton', [(3.20 + 2.0, Z_PARK_AUSSEN), (5.20, Z_BORD_O - 0.015), (5.215, Z_BORD_O),
                                (5.35, Z_BORD_O + 0.002)]),
     ('tiefbord_w1', 'M_SR_Beton', [(-5.35, Z_BORD_W - 0.03 + 0.04), (-5.35, Z_BORD_W + 0.03 - 0.0), (-5.43, Z_BORD_W + 0.03)]),
     ('tiefbord_w2', 'M_SR_Beton', [(-7.00, ZW_GEHWEG_W), (-7.00, ZW_GEHWEG_W + 0.01), (-7.08, ZW_GEHWEG_W + 0.01),
@@ -189,6 +197,18 @@ def main():
     for sb in np.arange(4.0, s[-1] - 2, 9.0):
         i = int(np.searchsorted(s, sb + rng.uniform(-0.8, 0.8)))
         baeume.append(welt(i, -4.35 + rng.uniform(-0.15, 0.15), Z_BORD_W - 0.03) + [round(rng.uniform(0, 360), 1)])
+    # Ostseite (Fotos 081156, 093432): einzelne Baeume im Parkstreifen, dazwischen Parkbuchten
+    baeume_o = []
+    for sb in np.arange(10.0, s[-1] - 2, 18.0):
+        i = int(np.searchsorted(s, sb + rng.uniform(-1.0, 1.0)))
+        baeume_o.append(welt(i, 4.55, Z_RINNE + 0.025 * 1.35) + [round(rng.uniform(0, 360), 1)])
+    autos = []
+    for k, sa in enumerate(np.arange(16.5, s[-1] - 6, 18.0)):
+        if k % 3 == 2:
+            continue  # nicht jede Bucht belegt
+        i = int(np.searchsorted(s, sa + rng.uniform(-1.0, 1.0)))
+        autos.append(welt(i, 4.25, Z_RINNE + 0.025 * 1.05) + [round(yaw(i) + (180 if rng.uniform() < 0.5 else 0), 1)])
+    baeume += baeume_o
     for sl in np.arange(17.0, s[-1] - 2, 31.0):
         i = int(np.searchsorted(s, sl))
         leuchten.append(welt(i, -3.75, Z_BORD_W - 0.03) + [round(yaw(i) - 90, 1)])  # Ausleger nach Osten zur Fahrbahn
@@ -196,35 +216,43 @@ def main():
         i = int(np.searchsorted(s, sm))
         schaechte.append(welt(i, rng.uniform(-0.3, 0.3), 0.002) + [round(rng.uniform(0, 360), 1)])
 
+    # Rasen bis an die Haeuser: alles ausser Gebaeuden, Wegen, Strasse und Gehwegen (+30 cm Rand)
+    frei_nicht = shapely.buffer(shapely.union_all([m02.lesen(n) for n in ('gebaeude', 'hof', 'gehweg', 'strasse', 'fahrbahn')]), 0.3)
+    shapely.prepare(frei_nicht)
     # Grashalme: Gruenstreifen, Raender (dichter zur Mitte, ausgedünnt an Kanten), Abstand zu Baumscheiben
     gras = []
     for d0, d1, dichte, zf in ((-5.30, -3.40, 70, lambda d: Z_BORD_W - 0.03 + 0.02 * (-3.35 - d)),
-                               (-8.30, -7.12, 50, None), (8.05, 9.15, 50, None)):
+                               (-8.30, -7.12, 50, None), (8.05, 9.15, 50, None),
+                               (-20.0, -8.30, 22, None), (9.15, 20.0, 22, None)):
         n = int((d1 - d0) * s[-1] * dichte)
         su = rng.uniform(0, s[-1], n)
         du = rng.uniform(d0, d1, n)
         ii = np.clip(np.searchsorted(s, su), 0, ns - 1)
-        for i, d in zip(ii, du):
-            if zf is None:
-                x, y = P[i] + d * N[i]
-                z = dgm.h(x, y) - H0  # Naeherung, Halme stecken ein paar cm im Boden
-                rel = None
-            else:
-                rel = zf(d)
-            if any(abs(s[i] - (sb)) < 0.5 and abs(d + 4.35) < 0.5 for sb in np.arange(4.0, s[-1] - 2, 9.0)):
+        for i, d, sv in zip(ii, du, su):
+            # stufenlos entlang der Achse (nicht auf die 0,5-m-Stuetzstellen gerastet -> keine Streifen)
+            x, y = P[i] + (sv - s[i]) * T[i] + d * N[i]
+            if any(math.hypot(bx - x, by - y) < 0.55 for bx, by, *_ in baeume):
                 continue
-            if rel is None:
-                x, y = P[i] + d * N[i]
-                gras.append([round(x, 2), round(y, 2), round(float(z) - 0.03, 3), round(rng.uniform(0, 360)),
-                             round(rng.uniform(0.7, 1.15), 2)])
+            if abs(d) > 9.1 and shapely.contains_xy(frei_nicht, x, y):
+                continue
+            if zf is None:
+                z = dgm.h(x, y) - H0 - 0.03  # Naeherung, Halme stecken ein paar cm im Boden
             else:
-                w = welt(i, d, rel - 0.02)
-                gras.append(w + [round(rng.uniform(0, 360)), round(rng.uniform(0.7, 1.15), 2)])
+                z = zc[i] + zf(d) - 0.02
+            gras.append([round(float(x), 2), round(float(y), 2), round(float(z), 3), round(rng.uniform(0, 360)),
+                         round(rng.uniform(0.7, 1.15), 2)])
+    # Verteilerkasten (Foto 081156): parallel zum Weg, Front buendig mit der Gehweg-Hinterkante, Ruecken in der Heckenlinie
+    ik = int(np.argmin(np.abs(P[:, 1] - 10.0)))
+    ik = int(np.searchsorted(s, s[ik] + 6.0))
+    kasten = welt(ik, 6.95 + 0.45, Z_BORD_O + 0.032) + [round(yaw(ik), 1)]
     # Blaetter auf die Hecke: Buchs-Instanzen auf Oberseite und Flanken
     hecke = []
-    for sh in np.arange(0.3, s[-1] - 0.3, 0.45):
+    for sh in np.arange(0.3, s[-1] - 0.3, 0.30):
         i = int(np.searchsorted(s, sh))
-        for d, h in ((7.12, 0.35), (7.12, 0.85), (7.20, 1.25), (7.55, 1.35), (7.92, 1.25), (7.98, 0.85), (7.98, 0.35)):
+        for d, h in ((7.10, 0.12), (7.10, 0.40), (7.10, 0.70), (7.12, 1.00), (7.20, 1.28), (7.45, 1.38), (7.70, 1.38),
+                     (7.92, 1.28), (7.98, 0.95), (7.98, 0.55), (7.98, 0.15)):
+            if abs(s[i] - s[ik]) < 1.45 and d < 7.9:
+                continue  # Platz fuer den Kasten
             hecke.append(welt(i, d + rng.uniform(-0.05, 0.05), Z_BORD_O + h + rng.uniform(-0.05, 0.05))
                          + [round(rng.uniform(0, 360)), round(rng.uniform(0.9, 1.3), 2)])
 
@@ -235,7 +263,7 @@ def main():
     json.dump({
         'korridor': [[round(x, 3), round(y, 3)] for x, y in korridor.exterior.coords],
         'start': start, 'baeume': baeume, 'leuchten': leuchten, 'schaechte': schaechte,
-        'gras': gras, 'hecke': hecke,
+        'gras': gras, 'hecke': hecke, 'autos': autos, 'kasten': kasten,
         'achse': [[round(P[i, 0], 3), round(P[i, 1], 3), round(N[i, 0], 5), round(N[i, 1], 5), round(zc[i], 3)] for i in range(0, ns, 2)],
         'winkel': 'lokal: Grad von Ost gegen den Uhrzeigersinn (Nord = 90); Unreal-Yaw = -Winkel',
         'quelle': 'Querschnitt nach Luftbild DOP20 (c) GeoBasis-DE/LGLN 2026 und Strassenfotos; Achse (c) OSM ODbL',
