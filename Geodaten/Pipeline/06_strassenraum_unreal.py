@@ -22,8 +22,45 @@ GEOM, MAT, EXPORT, AUF, KARTE = P4['GEOM'], P4['MAT'], P4['EXPORT'], P4['AUF'], 
 SR = json.load(open(os.path.join(AUF, 'meshes', 'strassenraum_reherweg.json')))
 at = unreal.AssetToolsHelpers.get_asset_tools()
 # Zusatzschritte aus der Feature-Liste, einzeln zuschaltbar, damit jeder fuer sich gemessen werden kann:
-# SR_ZUSATZ=decals,randnebel,kollision
-ZUSATZ = set(filter(None, os.environ.get('SR_ZUSATZ', '').split(',')))
+# Zuschaltbare Teile; Standard: alle an. Gemessen wird zur Laufzeit ueber Actor-Tags 'feat_<gruppe>'
+# (Messwerkzeug blendet je Gruppe aus und wieder ein). SR_ZUSATZ=keine schaltet alle ab.
+# Randnebel aus: die Volumes reichen in die Strasse (weisse Wand ab 30 m in f3)
+ZUSATZ = set(filter(None, os.environ.get('SR_ZUSATZ', 'decals,kollision').split(',')))
+
+FEAT_ORDNER = {'Strassenraum/Decals': 'decals', 'Strassenraum/Nebel': 'randnebel', 'Strassenraum/Gras': 'gras',
+               'Strassenraum/Hecke': 'hecke', 'Strassenraum/GrasNanite': 'gras_nanite', 'Strassenraum/HeckeNanite': 'hecke_nanite', 'Strassenraum/Autos': 'autos', 'Strassenraum/Baeume': 'strassenbaeume',
+               'Strassenraum/Ausstattung': 'ausstattung', 'Quartier/Fassaden': 'fassaden', 'Bestand': 'bestand',
+               'Vegetation/Baeume': 'megaplants'}
+
+
+def feat_tags(eas):
+    """Jedem Actor eines Bausteins ein Tag 'feat_<gruppe>' geben (im Spiel lesbar, Ordner nicht)"""
+    n = {}
+    for a in eas.get_all_level_actors():
+        f = str(a.get_folder_path())
+        g = next((v for k, v in FEAT_ORDNER.items() if f == k or f.startswith(k + '/')), None)
+        if g:
+            t = [x for x in a.tags if not str(x).startswith('feat_')] + [unreal.Name('feat_' + g)]
+            a.tags = t
+            n[g] = n.get(g, 0) + 1
+    log('Feature-Tags', n)
+    # Bestandsaufnahme fuer die Soll-Ist-Pruefung: Nanite je Mesh, Instanzzahlen je Baustein
+    nan, inst = {}, {}
+    for a in eas.get_all_level_actors():
+        g = next((str(t)[5:] for t in a.tags if str(t).startswith('feat_')), None)
+        if not g:
+            continue
+        for c in a.get_components_by_class(unreal.StaticMeshComponent):
+            sm = c.get_editor_property('static_mesh')
+            if sm:
+                nan[sm.get_name()] = bool(sm.get_editor_property('nanite_settings').get_editor_property('enabled'))
+            k = '%s/%s' % (g, a.get_actor_label())
+            if isinstance(c, unreal.InstancedStaticMeshComponent):
+                inst[k] = c.get_instance_count()
+        for c in a.get_components_by_class(unreal.SkinnedMeshComponent):
+            nan.setdefault('Skelett:' + g, True)
+    log('NANITE', sorted(nan.items()))
+    log('INSTANZEN', sorted(inst.items()))
 
 
 def U(x, y, z):
@@ -133,7 +170,7 @@ return n;
 
 
 def belag(name, groesse, fuge, versatz, farbe, var, fugfarbe, rauh, fase=0.006, korn=0.6, jitter=0.0,
-          detail='asphalt', detail_m=0.6, aufhellen=1.0):
+          detail='asphalt', detail_m=0.6, aufhellen=1.0, hub_cm=0.0):
     m = material(name)
     uv = ausdruck(m, unreal.MaterialExpressionTextureCoordinate, -1600, 0)
     vb = custom(m, CODE_VERBAND, ['UV', 'G', 'F', 'V', 'B', 'J'], -1200, 0)
@@ -179,6 +216,13 @@ def belag(name, groesse, fuge, versatz, farbe, var, fugfarbe, rauh, fase=0.006, 
     ao = custom(m, 'return 1 - 0.65 * Vb.y;', ['Vb'], -700, 850, unreal.CustomMaterialOutputType.CMOT_FLOAT1)
     verbinden(vb, ao, 'Vb')
     mel.connect_material_property(ao, '', unreal.MaterialProperty.MP_AMBIENT_OCCLUSION)
+    if hub_cm:
+        # echte Tiefe aus dem Steinraster: Fugen und Fasen sinken ein, Korn der Detailtextur rauht die Steinoberflaeche
+        hk = custom(m, 'return saturate(1 - Vb.y) * (0.88 + 0.12 * dot(D, float3(0.3, 0.59, 0.11)) / 0.5);',
+                    ['Vb', 'D'], -700, 1000, unreal.CustomMaterialOutputType.CMOT_FLOAT1)
+        verbinden(vb, hk, 'Vb')
+        verbinden(det, hk, 'D', 'RGB')
+        tiefe(m, None, hk, hub_cm, kanal='')
     mel.recompile_material(m)
     unreal.EditorAssetLibrary.save_loaded_asset(m, False)
     return m
@@ -349,9 +393,12 @@ def tiefe(m, uvquelle, h_tex, hub_cm, mitte=1.0, kanal='R', masken=False):  # nu
     if h_tex is None:
         return False
     try:
-        hs = ausdruck(m, unreal.MaterialExpressionTextureSample, -1100, 1300, texture=h_tex,
-                      sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_MASKS if masken else unreal.MaterialSamplerType.SAMPLERTYPE_ALPHA)
-        verbinden(uvquelle, hs, 'UVs')
+        if isinstance(h_tex, unreal.MaterialExpression):  # prozedurale Hoehe (Belag-Raster), schon fertig verdrahtet
+            hs = h_tex
+        else:
+            hs = ausdruck(m, unreal.MaterialExpressionTextureSample, -1100, 1300, texture=h_tex,
+                          sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_MASKS if masken else unreal.MaterialSamplerType.SAMPLERTYPE_ALPHA)
+            verbinden(uvquelle, hs, 'UVs')
         mma = ausdruck(m, unreal.MaterialExpressionMakeMaterialAttributes, -250, 300)
         MP = unreal.MaterialProperty
         for prop, pin in ((MP.MP_BASE_COLOR, 'BaseColor'), (MP.MP_NORMAL, 'Normal'), (MP.MP_ROUGHNESS, 'Roughness'),
@@ -471,9 +518,9 @@ def materialien():
     asph, _ = P4['asphalt_satz']()
     DETAIL['asphalt'] = asph
     DETAIL['laub'] = fab_satz('vetladiaw')
-    gehweg = fab_belag('M_SR_Gehweg', 'vl0fceco', 2.0, ton=(0.58, 0.57, 0.55), laub=0.0)
+    gehweg = fab_belag('M_SR_Gehweg', 'vl0fceco', 2.0, ton=(0.42, 0.41, 0.39), laub=0.0)  # gealtert, dunkler (Foto 081156)
     rinne = fab_belag('M_SR_Rinne', 'thsnbf3k', 1.0, ton=(0.55, 0.54, 0.52), laub=0.0, hub_cm=2.5)
-    park = fab_belag('M_SR_Parkstreifen', 'vl0fceco', 2.0, ton=(0.48, 0.47, 0.46), dreh=90, laub=0.0)
+    park = fab_belag('M_SR_Parkstreifen', 'vl0fceco', 2.0, ton=(0.36, 0.35, 0.34), dreh=90, laub=0.0)
     mats = {
         'M_SR_Asphalt': asphalt_mat(),
         'M_SR_AsphaltRand': asphaltrand_mat(),
@@ -487,11 +534,11 @@ def materialien():
         'M_SR_Rinne': rinne or belag('M_SR_Rinne', (0.105, 0.10), 0.010, 0.37, (0.38, 0.37, 0.36), 0.16, (0.10, 0.09, 0.08), 0.72,
                             fase=0.012, korn=0.8, jitter=0.6, detail_m=0.3),
         # Granitborde: 1-m-Steine, 4 mm Fuge
-        'M_SR_Granit': belag('M_SR_Granit', (1.0, 5.0), 0.004, 0.0, (0.47, 0.46, 0.45), 0.08, (0.14, 0.13, 0.12), 0.65,
-                             fase=0.004, korn=0.9, detail_m=0.35),
+        'M_SR_Granit': belag('M_SR_Granit', (1.0, 5.0), 0.004, 0.0, (0.30, 0.295, 0.29), 0.10, (0.10, 0.09, 0.08), 0.72,
+                             fase=0.004, korn=0.9, detail_m=0.35, hub_cm=0.6),  # verwittert, nicht neu
         # Tiefborde Beton 1 m
-        'M_SR_Beton': belag('M_SR_Beton', (1.0, 5.0), 0.004, 0.0, (0.50, 0.49, 0.47), 0.05, (0.18, 0.17, 0.16), 0.85,
-                            fase=0.004, korn=0.6, detail_m=0.5),
+        'M_SR_Beton': belag('M_SR_Beton', (1.0, 5.0), 0.004, 0.0, (0.33, 0.32, 0.30), 0.08, (0.12, 0.11, 0.10), 0.88,
+                            fase=0.004, korn=0.6, detail_m=0.5, hub_cm=0.5),
         'M_SR_Gruen': boden_mat('M_SR_Gruen', 0.75, (0.85, 0.88, 0.80)),
         'M_SR_Beet': boden_mat('M_SR_Beet', 0.15, (0.75, 0.72, 0.68)),
         'M_SR_Hecke': einfach('M_SR_Hecke', (0.035, 0.055, 0.015), 0.95),
@@ -562,10 +609,10 @@ def hainbuche_mi():
         at.create_asset('MI_SR_Hainbuche', MAT, unreal.MaterialInstanceConstant, unreal.MaterialInstanceConstantFactoryNew())
     mel.set_material_instance_parent(mi, eltern)
     mel.set_material_instance_static_switch_parameter_value(mi, 'Tint Base Color', True)
-    mel.set_material_instance_vector_parameter_value(mi, 'Base Color Tint', unreal.LinearColor(1.25, 1.35, 0.75, 1))
+    mel.set_material_instance_vector_parameter_value(mi, 'Base Color Tint', unreal.LinearColor(0.62, 0.70, 0.40, 1))  # dunkel und dicht wie auf den Fotos (Bildpruefung 12.12.)
     mel.set_material_instance_static_switch_parameter_value(mi, 'use Color Variations', True)
-    mel.set_material_instance_vector_parameter_value(mi, 'Color Var Color 01', unreal.LinearColor(0.20, 0.30, 0.08, 1))
-    mel.set_material_instance_vector_parameter_value(mi, 'Color Var Color 02', unreal.LinearColor(0.15, 0.22, 0.06, 1))
+    mel.set_material_instance_vector_parameter_value(mi, 'Color Var Color 01', unreal.LinearColor(0.09, 0.15, 0.04, 1))
+    mel.set_material_instance_vector_parameter_value(mi, 'Color Var Color 02', unreal.LinearColor(0.12, 0.13, 0.05, 1))
     mel.set_material_instance_scalar_parameter_value(mi, 'Local Random Color Variation', 0.35)
     mel.update_material_instance(mi)
     unreal.EditorAssetLibrary.save_loaded_asset(mi, False)
@@ -591,6 +638,81 @@ def sanft(komp, wpo_cm):
             log('nicht gesetzt', k, e)
 
 
+HECKE_OBEN = 1.05  # m ueber Gehweg; Fotos: Hecke niedriger als der Verteilerkasten (1,45 m)
+
+
+def hecke_kappen(buchs):
+    """Blattinstanzen so absenken, dass ihre Oberkante (Pivot + Meshhoehe * Skala) hoechstens HECKE_OBEN
+    ueber der naechsten Achshoehe liegt. Vorher ragten sie bis ~1,6 m (Messung 12.12.)."""
+    bb = buchs.get_bounding_box()
+    mh = (bb.max.z - max(bb.min.z, 0.0)) / 100.0
+    A = SR['achse']
+    aus, n = [], 0
+    for x, y, z, w, s in SR['hecke']:
+        zc = min(A, key=lambda a: (a[0] - x) ** 2 + (a[1] - y) ** 2)[4] + 0.12
+        ueber = z + mh * s - (zc + HECKE_OBEN)
+        if ueber > 0:
+            z -= ueber
+            n += 1
+        aus.append([x, y, z, w, s])
+    log('Hecke gekappt', n, 'von', len(aus), 'Meshhoehe', round(mh, 2))
+    return aus
+
+
+def nanite_nutzung(eas, ordner):
+    """Usage-Flag 'Nanite' an den Grundmaterialien setzen, sonst nimmt Nanite das Default Material
+    (Warnung 'missing usage flag Nanite' im Messlauf f3)"""
+    basen = {}
+    for a in eas.get_all_level_actors():
+        if str(a.get_folder_path()) not in ordner:
+            continue
+        for c in a.get_components_by_class(unreal.StaticMeshComponent):
+            for k in range(c.get_num_materials()):
+                m = c.get_material(k)
+                while isinstance(m, unreal.MaterialInstance):
+                    m = m.get_editor_property('parent')
+                if m:
+                    basen[m.get_path_name()] = m
+    for m in basen.values():
+        if not m.get_editor_property('used_with_nanite'):
+            m.set_editor_property('used_with_nanite', True)
+            unreal.MaterialEditingLibrary.recompile_material(m)
+            eal.save_loaded_asset(m, False)
+    log('Nanite-Usage gesetzt', sorted(basen))
+
+
+def nanite_kopie(sm):
+    """Kopie eines Meshes mit Nanite (Laub: Preserve Area), unter /Game/Hameln/Meshes"""
+    pfad = '/Game/Hameln/Meshes/' + sm.get_name() + '_Nanite'
+    if not eal.does_asset_exist(pfad):
+        eal.duplicate_asset(sm.get_path_name().split('.')[0], pfad)
+    k = unreal.load_asset(pfad)
+    ns = k.get_editor_property('nanite_settings')
+    ns.set_editor_property('enabled', True)
+    try:  # 5.8: Enum 'Shape Preservation' statt Haken 'Preserve Area'
+        ns.set_editor_property('shape_preservation', unreal.NaniteShapePreservation.PRESERVE_AREA)
+    except Exception as e:
+        log('Shape Preservation nicht gesetzt', e, [p for p in dir(ns) if 'pres' in p.lower()])
+    k.set_editor_property('nanite_settings', ns)
+    eal.save_loaded_asset(k, False)
+    return k
+
+
+def nanite_wuerfel():
+    """Engine-Wuerfel ist kein Nanite-Netz; Fenster/Tueren/Sockel (tausende Instanzen mit Schatten) brauchen Nanite,
+    sonst sind sie in Virtual Shadow Maps teuer (Soll-Pruefliste, Netz: Nanite an)"""
+    pfad = '/Game/Hameln/Meshes/SM_Wuerfel_Nanite'
+    if not eal.does_asset_exist(pfad):
+        eal.duplicate_asset('/Engine/BasicShapes/Cube', pfad)
+    sm = unreal.load_asset(pfad)
+    ns = sm.get_editor_property('nanite_settings')
+    if not ns.get_editor_property('enabled'):
+        ns.set_editor_property('enabled', True)
+        sm.set_editor_property('nanite_settings', ns)
+        eal.save_loaded_asset(sm, False)
+    return sm
+
+
 def fassaden_details(eas, mats):
     """Fenster, Haustueren und Sockel auf die LoD2-Baukoerper entlang des Abschnitts.
     Fenster aus einfachen Bauteilen (Rahmen, Kreuz, Glas, Fensterbank); ihre Lage ist schematisch
@@ -599,7 +721,7 @@ def fassaden_details(eas, mats):
     H0 = _j.load(open(os.path.join(AUF, 'ursprung.json')))['H0']
     geb = _j.load(open(os.path.join(AUF, 'gebaeude_lod2.json'), encoding='utf-8'))
     A = SR['achse']
-    wuerfel = unreal.load_asset('/Engine/BasicShapes/Cube')
+    wuerfel = nanite_wuerfel()
 
     def nah(x, y):
         return min((x - a[0]) ** 2 + (y - a[1]) ** 2 for a in A) < 75 ** 2
@@ -971,17 +1093,35 @@ def karte(netz, mats):
         ism_actor(eas, f'Gras_{k}', hm, gras[k::len(halme)], 'Strassenraum/Gras', schatten=False, cull=6000)
     buchs = mesh_aus_foliage('/Game/Scheessel_Garten/Vegetation/FT_wfypfa3ha_VarA')
     if buchs:
-        hl = ism_actor(eas, 'Hecke_Blaetter', buchs, [[x, y, z, w, s * 1.35] for x, y, z, w, s in SR['hecke']],
+        hl = ism_actor(eas, 'Hecke_Blaetter', buchs, hecke_kappen(buchs),
                        'Strassenraum/Hecke', schatten=True)
         hmi = hainbuche_mi()
         for c in hl.get_components_by_class(unreal.HierarchicalInstancedStaticMeshComponent):
             for k in range(c.get_num_materials()):
                 c.set_material(k, hmi)
     log('Halme', len(gras), 'Heckenblaetter', len(SR['hecke']), 'Buchs', buchs)
+    # Messvariante: dieselben Instanzen mit Nanite-Kopien der Meshes, im Spiel zunaechst verborgen.
+    # Das Messwerkzeug schaltet 'gras' aus und 'gras_nanite' ein (Soll-Liste: Nanite an, Epic: Nanite Foliage).
+    for k, hm in enumerate(halme):
+        a = ism_actor(eas, f'GrasNanite_{k}', nanite_kopie(hm), gras[k::len(halme)], 'Strassenraum/GrasNanite',
+                      schatten=False, cull=6000)
+        a.set_actor_hidden_in_game(True)
+    if buchs:
+        hn = ism_actor(eas, 'HeckeNanite_Blaetter', nanite_kopie(buchs), hecke_kappen(buchs),
+                       'Strassenraum/HeckeNanite', schatten=True)
+        for c in hn.get_components_by_class(unreal.HierarchicalInstancedStaticMeshComponent):
+            for k in range(c.get_num_materials()):
+                c.set_material(k, hmi)
+        hn.set_actor_hidden_in_game(True)
+    nanite_nutzung(eas, ('Strassenraum/GrasNanite', 'Strassenraum/HeckeNanite'))
     fassaden_details(eas, mats)
     autos_setzen(eas)
-    if 'randnebel' in ZUSATZ:
-        randnebel(eas)
+    # Randnebel immer bauen (fuer Vergleichsbilder), im Spiel nur sichtbar, wenn in ZUSATZ
+    randnebel(eas)
+    if 'randnebel' not in ZUSATZ:
+        for a in eas.get_all_level_actors():
+            if str(a.get_folder_path()) == 'Strassenraum/Nebel':
+                a.set_actor_hidden_in_game(True)
     if 'decals' in ZUSATZ:
         decals_setzen(eas)
 
@@ -991,6 +1131,7 @@ def karte(netz, mats):
         if a.get_actor_label() in ('Start_Reherweg', 'Begehungsfigur'):
             a.set_actor_location(U(x, y, z + 1.0), False, False)
             a.set_actor_rotation(unreal.Rotator(0, 0, -w), False)
+    feat_tags(eas)
     les.save_current_level()
 
 
@@ -1000,7 +1141,11 @@ def main():
                            ('M_Hameln_Bestand_Fassade', (0.58, 0.56, 0.52), 0.85)):
         fm = unreal.load_asset(f'{MAT}/{name}')
         mel.delete_all_material_expressions(fm)
+        P4['PUTZ_UV'][:] = []
         P4['fassade_aufbauen'](fm, farbe, r)
+        if P4['PUTZ_UV'] and P4['PUTZ_UV'][1].get('H'):  # echte Putztiefe (Megascans-Hoehenkarte), 4 mm nach innen
+            tiefe(fm, P4['PUTZ_UV'][0], P4['PUTZ_UV'][1]['H'], 0.4)
+            mel.recompile_material(fm)
         unreal.EditorAssetLibrary.save_loaded_asset(fm, False)
     netz = meshes()
     mats = materialien()

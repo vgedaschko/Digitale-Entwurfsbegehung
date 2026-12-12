@@ -1,0 +1,290 @@
+{
+ "settle": 120,
+ "mess": 150,
+ "profil_basis": true,
+ "profil_punkte": [
+  "gehweg_ost_nord"
+ ],
+ "init": [
+  "cmd:r.Nanite.AllowTessellation",
+  "cmd:r.Nanite.Tessellation",
+  "cmd:r.Substrate",
+  "cmd:r.VirtualTextures",
+  "cmd:r.MaxAnisotropy",
+  "cmd:r.VT.AnisotropicFiltering",
+  "cmd:r.VT.MaxAnisotropy",
+  "cmd:r.Lumen.Reflections.MaxRoughnessToTraceForFoliage",
+  "cmd:r.RayTracing.Culling",
+  "cmd:r.RayTracing.Culling.Radius",
+  "cmd:r.RayTracing.Culling.Angle",
+  "cmd:r.Nanite.Culling.DrawDistance",
+  "cmd:r.Shadow.Virtual.ResolutionLodBiasDirectional",
+  "cmd:r.Shadow.Virtual.MaxPhysicalPages",
+  "cmd:r.Shadow.RadiusThreshold",
+  "cmd:r.LocalFogVolume.GlobalStartDistance",
+  "cmd:foliage.MinimumScreenSize",
+  "cmd:r.TSR.ShadingRejection.Flickering.Period",
+  "cmd:r.DetailMode",
+  "cmd:r.HZBOcclusion",
+  "cmd:r.Substrate.MaxClosureCount",
+  "cmd:r.Substrate.ClosuresPerPixel",
+  "cmd:r.Decal.FadeScreenSizeMult",
+  "cmd:r.Skinning.DefaultAnimationMinScreenSize",
+  "cmd:r.Shadow.Virtual.Clipmap.WPODisableDistance.LodBias",
+  "cmd:r.RayTracing.Geometry.InstancedStaticMeshes",
+  "cmd:r.Nanite.DicingRate",
+  "cmd:sg.GlobalIlluminationQuality",
+  "cmd:sg.ReflectionQuality",
+  "cmd:sg.AntiAliasingQuality",
+  "cmd:sg.ShadowQuality",
+  "cmd:sg.FoliageQuality",
+  "cmd:sg.ViewDistanceQuality",
+  "cmd:r.ViewDistanceScale",
+  "cmd:r.Lumen.ScreenProbeGather.TwoSidedFoliageBackfaceDiffuse",
+  "cmd:r.Nanite.MaxPixelsPerEdge",
+  "cmd:r.SkyAtmosphere.FastSkyLUT",
+  "cmd:r.SkyAtmosphere.AerialPerspectiveLUT.FastApplyOnOpaque",
+  "cmd:r.LumenScene.FarField",
+  "cmd:r.Lumen.AsyncCompute",
+  "cmd:r.Streaming.PoolSize",
+  "cmd:r.DynamicRes.OperationMode",
+  "cmd:r.ContactShadows"
+ ],
+ "features": [
+  {
+   "name": "tessellation",
+   "aus": [
+    "cmd:r.Nanite.Tessellation 0"
+   ],
+   "an": [
+    "cmd:r.Nanite.Tessellation 1"
+   ]
+  },
+  {
+   "name": "decals",
+   "aus": [
+    "hide:decals"
+   ],
+   "an": [
+    "show:decals"
+   ]
+  },
+  {
+   "name": "randnebel",
+   "aus": [
+    "hide:randnebel"
+   ],
+   "an": [
+    "show:randnebel"
+   ]
+  },
+  {
+   "name": "gras",
+   "aus": [
+    "hide:gras"
+   ],
+   "an": [
+    "show:gras"
+   ],
+   "profil": true
+  },
+  {
+   "name": "gras_als_nanite",
+   "aus": [
+    "hide:gras",
+    "show:gras_nanite"
+   ],
+   "an": [
+    "show:gras",
+    "hide:gras_nanite"
+   ],
+   "profil": true
+  },
+  {
+   "name": "gras_bis_40m",
+   "aus": [
+    "py:[c.set_cull_distances(0, 4000) for c in komps('gras', unreal.HierarchicalInstancedStaticMeshComponent)]"
+   ],
+   "an": [
+    "py:[c.set_cull_distances(0, 6000) for c in komps('gras', unreal.HierarchicalInstancedStaticMeshComponent)]"
+   ]
+  },
+  {
+   "name": "gras_bis_25m",
+   "aus": [
+    "py:[c.set_cull_distances(0, 2500) for c in komps('gras', unreal.HierarchicalInstancedStaticMeshComponent)]"
+   ],
+   "an": [
+    "py:[c.set_cull_distances(0, 6000) for c in komps('gras', unreal.HierarchicalInstancedStaticMeshComponent)]"
+   ]
+  },
+  {
+   "name": "gras_bis_15m",
+   "aus": [
+    "py:[c.set_cull_distances(0, 1500) for c in komps('gras', unreal.HierarchicalInstancedStaticMeshComponent)]"
+   ],
+   "an": [
+    "py:[c.set_cull_distances(0, 6000) for c in komps('gras', unreal.HierarchicalInstancedStaticMeshComponent)]"
+   ]
+  },
+  {
+   "name": "gras_dichte_2_3",
+   "aus": [
+    "py:[a.set_actor_hidden_in_game(True) for a in unreal.GameplayStatics.get_all_actors_with_tag(welt(), unreal.Name('feat_gras'))[:1]]"
+   ],
+   "an": [
+    "show:gras"
+   ]
+  },
+  {
+   "name": "gras_ohne_wind",
+   "aus": [
+    "py:[(c.set_editor_property('world_position_offset_disable_distance', 1), c.set_visibility(False), c.set_visibility(True)) for c in komps('gras', unreal.HierarchicalInstancedStaticMeshComponent)]"
+   ],
+   "an": [
+    "py:[(c.set_editor_property('world_position_offset_disable_distance', 2500), c.set_visibility(False), c.set_visibility(True)) for c in komps('gras', unreal.HierarchicalInstancedStaticMeshComponent)]"
+   ]
+  },
+  {
+   "name": "gras_ohne_raytracing",
+   "aus": [
+    "py:[c.set_visible_in_ray_tracing(False) for c in komps('gras', unreal.PrimitiveComponent)]"
+   ],
+   "an": [
+    "py:[c.set_visible_in_ray_tracing(True) for c in komps('gras', unreal.PrimitiveComponent)]"
+   ]
+  },
+  {
+   "name": "hecke",
+   "aus": [
+    "hide:hecke"
+   ],
+   "an": [
+    "show:hecke"
+   ],
+   "profil": true
+  },
+  {
+   "name": "hecke_als_nanite",
+   "aus": [
+    "hide:hecke",
+    "show:hecke_nanite"
+   ],
+   "an": [
+    "show:hecke",
+    "hide:hecke_nanite"
+   ],
+   "profil": true
+  },
+  {
+   "name": "strassenbaeume",
+   "aus": [
+    "hide:strassenbaeume"
+   ],
+   "an": [
+    "show:strassenbaeume"
+   ]
+  },
+  {
+   "name": "megaplants",
+   "aus": [
+    "hide:megaplants"
+   ],
+   "an": [
+    "show:megaplants"
+   ]
+  },
+  {
+   "name": "megaplants_mit_raytracing",
+   "aus": [
+    "py:[c.set_visible_in_ray_tracing(True) for c in komps('megaplants', unreal.PrimitiveComponent)]"
+   ],
+   "an": [
+    "py:[c.set_visible_in_ray_tracing(False) for c in komps('megaplants', unreal.PrimitiveComponent)]"
+   ]
+  },
+  {
+   "name": "autos",
+   "aus": [
+    "hide:autos"
+   ],
+   "an": [
+    "show:autos"
+   ]
+  },
+  {
+   "name": "fassaden",
+   "aus": [
+    "hide:fassaden",
+    "hide:bestand"
+   ],
+   "an": [
+    "show:fassaden",
+    "show:bestand"
+   ]
+  },
+  {
+   "name": "wolkenschatten",
+   "aus": [
+    "cmd:r.VolumetricCloud.ShadowMap 0"
+   ],
+   "an": [
+    "cmd:r.VolumetricCloud.ShadowMap 1"
+   ]
+  },
+  {
+   "name": "A6_laubspiegelung_0",
+   "aus": [
+    "cmd:r.Lumen.Reflections.MaxRoughnessToTraceForFoliage 0"
+   ],
+   "an": [
+    "cmd:r.Lumen.Reflections.MaxRoughnessToTraceForFoliage 0.2"
+   ]
+  },
+  {
+   "name": "A6_rt_radius_150m",
+   "aus": [
+    "cmd:r.RayTracing.Culling.Radius 15000"
+   ],
+   "an": [
+    "cmd:r.RayTracing.Culling.Radius 30000"
+   ]
+  },
+  {
+   "name": "gi_stufe_high",
+   "aus": [
+    "cmd:sg.GlobalIlluminationQuality 2"
+   ],
+   "an": [
+    "cmd:sg.GlobalIlluminationQuality 3"
+   ]
+  },
+  {
+   "name": "aa_stufe_high",
+   "aus": [
+    "cmd:sg.AntiAliasingQuality 2"
+   ],
+   "an": [
+    "cmd:sg.AntiAliasingQuality 3"
+   ]
+  },
+  {
+   "name": "nanite_pixel_je_kante_2",
+   "aus": [
+    "cmd:r.Nanite.MaxPixelsPerEdge 2"
+   ],
+   "an": [
+    "cmd:r.Nanite.MaxPixelsPerEdge 1"
+   ]
+  },
+  {
+   "name": "laub_rueckseitenlicht_aus",
+   "aus": [
+    "cmd:r.Lumen.ScreenProbeGather.TwoSidedFoliageBackfaceDiffuse 0"
+   ],
+   "an": [
+    "cmd:r.Lumen.ScreenProbeGather.TwoSidedFoliageBackfaceDiffuse 1"
+   ]
+  }
+ ]
+}

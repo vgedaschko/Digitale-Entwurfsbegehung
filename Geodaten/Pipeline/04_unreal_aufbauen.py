@@ -259,10 +259,13 @@ def putz_satz(kennung='th0mecug'):
     for a in reg.get_assets_by_path('/Game/Fab/Megascans/Surfaces', recursive=True):
         n = str(a.asset_name)
         if kennung in n and str(a.asset_class_path.asset_name) == 'Texture2D':
-            for k in ('B', 'N'):
+            for k in ('B', 'N', 'H'):
                 if n.endswith('_' + k):
                     s[k] = unreal.load_asset(str(a.package_name))
-    return s if len(s) == 2 else None
+    return s if 'B' in s and 'N' in s else None
+
+
+PUTZ_UV = []  # letzter Putz-UV-Knoten (fuer echte Tiefe in 06)
 
 
 def fassade_aufbauen(m, farbe, rauheit):
@@ -300,6 +303,7 @@ def fassade_aufbauen(m, farbe, rauheit):
         cuv.set_editor_property('inputs', ins)
         mel.connect_material_expressions(wp, '', cuv, 'P')
         mel.connect_material_expressions(wn, '', cuv, 'Nw')
+        PUTZ_UV[:] = [cuv, putz]
         tb = ausdruck(m, unreal.MaterialExpressionTextureSample, -800, 600, texture=putz['B'])
         mel.connect_material_expressions(cuv, '', tb, 'UVs')
         tn = ausdruck(m, unreal.MaterialExpressionTextureSample, -800, 850, texture=putz['N'],

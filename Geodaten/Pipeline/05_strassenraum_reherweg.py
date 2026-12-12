@@ -91,9 +91,10 @@ BORDE = [
     ('tiefbord_o', 'M_SR_Beton', [(6.95, ZW_GEHWEG_O), (6.95, ZW_GEHWEG_O + 0.008), (7.03, ZW_GEHWEG_O + 0.008),
                                   (7.03, Z_BORD_O + 0.002)]),
 ]
-# Hecke Ost: Koerper 0,85 m breit, 1,40 m hoch, leicht gewoelbt (Blaetter kommen als Instanzen darauf)
-HECKE = ('hecke_o', 'M_SR_Hecke', [(7.15, Z_BORD_O), (7.10, 0.9), (7.18, 1.30), (7.35, 1.40), (7.75, 1.40),
-                                   (7.92, 1.30), (8.00, 0.9), (7.95, Z_BORD_O)])
+# Hecke Ost (Fotos 081104/081156: niedriger als der Verteilerkasten, etwa 1,15 m): Koerper 0,85 m breit, 1,05 m hoch, leicht gewoelbt (Blaetter kommen als Instanzen darauf)
+HECKE_H = 1.05 / 1.40  # Skalierung der urspruenglich 1,40 m hohen Form
+HECKE = ('hecke_o', 'M_SR_Hecke', [(7.15, Z_BORD_O), (7.10, 0.9 * HECKE_H), (7.18, 1.30 * HECKE_H), (7.35, 1.40 * HECKE_H),
+                                   (7.75, 1.40 * HECKE_H), (7.92, 1.30 * HECKE_H), (8.00, 0.9 * HECKE_H), (7.95, Z_BORD_O)])
 
 
 def achse_bauen():
@@ -251,6 +252,7 @@ def main():
         i = int(np.searchsorted(s, sh))
         for d, h in ((7.10, 0.12), (7.10, 0.40), (7.10, 0.70), (7.12, 1.00), (7.20, 1.28), (7.45, 1.38), (7.70, 1.38),
                      (7.92, 1.28), (7.98, 0.95), (7.98, 0.55), (7.98, 0.15)):
+            h = h * HECKE_H
             if abs(s[i] - s[ik]) < 1.45 and d < 7.9:
                 continue  # Platz fuer den Kasten
             hecke.append(welt(i, d + rng.uniform(-0.05, 0.05), Z_BORD_O + h + rng.uniform(-0.05, 0.05))
